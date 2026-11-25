@@ -4,16 +4,27 @@ Legacy Keeper helps capture knowledge from experienced or retiring colleagues,
 review the notes, and make approved knowledge searchable. This guide describes
 the current app workflow.
 
+For implementation details, model prompts, local storage, and operations, see
+the [technical guide](./TECHNICAL_GUIDE.md).
+
 ## Start the app
 
 From the project folder, run:
 
 ```powershell
-python -m streamlit run .\retiree_interviewer_matcha.py
+powershell -NoProfile -ExecutionPolicy Bypass -File .\run_legacy_keeper.ps1
 ```
 
-Streamlit prints a local URL, usually `http://localhost:8501`. Open it in your
-browser. Keep the terminal running while you use the app.
+The launcher restarts a recognized Legacy Keeper Streamlit process on port
+8501 before starting the app. It will not stop an unrecognized process; if
+another app is using that port, stop it manually or configure that app to use a
+different port. Streamlit prints a local URL, usually `http://localhost:8501`.
+Open it in your browser. Keep the terminal running while you use the app.
+
+After dismissing the welcome screen, the home page shows a chart of distinct
+topics discussed and interview sessions with at least one answer, alongside a
+pie chart showing each person's share of the distinct topics captured for them.
+Topic labels that differ only by capitalization are counted once.
 
 ## Create or load a person's profile
 
@@ -21,7 +32,8 @@ browser. Keep the terminal running while you use the app.
 2. In the sidebar, either select a person under **Load existing** or expand
    **New / edit profile** to create a profile.
 3. Enter the person's name, role, time until retirement, and target session
-   length, then choose **Save profile**. There is no topic list to prepare.
+   length (5 minutes minimum; 10 minutes by default), then choose **Save
+   profile**. There is no topic list to prepare.
 
 Use the same profile when returning to interview the same person. Each person's
 profile, interview sessions, and notes are stored separately.
@@ -32,18 +44,34 @@ The interviewer asks what the person would like to discuss at the start of each
 session. Topics are captured as they come up. A person can have as many sessions
 as needed, including multiple sessions about the same topic.
 
+The interviewer uses the persona of a seasoned IT professional with 30 years
+of experience. It aims to ask thoughtful follow-ups grounded in the person's
+answers, exploring reasoning, decision points, exceptions, and handoffs while
+varying its questions instead of repeating a fixed script.
+
 1. Select the person in **Load existing**.
 2. Select **Start open-topic interview**. The first question asks what topic
    they would like to discuss today.
 3. Conduct the conversation. The app records topics and notes under this
    person's profile as the discussion unfolds.
-4. When ready to wrap up, select **Ask final open-ended question**. The
-   interviewer invites any additional knowledge, examples, documentation,
-   resources, people to consult, or discussion.
-5. Answer that final question. Then select **Complete session + coverage
-   check** to save notes and check topic coverage.
-6. To cover another subject, start another open-topic interview with the same
+4. If you need to stop and continue later, select **Pause / save progress**.
+   The interview is saved and appears under **Resume a saved interview**.
+   Select its resume button to continue; paused time does not count toward the
+   session length.
+5. To end early or start wrapping up, select **End now**. The interviewer
+   asks for final comments or open discussion, including any additional
+   knowledge, examples, or documentation.
+6. Submit the final response, review it, then select **Confirm and end
+   session**. The app saves the notes and runs its normal topic coverage check.
+   If you are not ready to finish, select **Continue interview** instead.
+7. To cover another subject, start another open-topic interview with the same
    person. They can choose a new subject or revisit one from an earlier session.
+
+To discard an interview started by mistake, open **Cancel interview** before
+recording the first response, confirm the warning, and select **Cancel and
+discard interview**. This removes the session and any topics or unsaved notes
+created only by that session. It does not remove notes already saved by
+completed sessions. The cancel option disappears after the first response.
 
 Captured topics appear in the sidebar, and completed and saved sessions appear
 under **Interview history**. Session notes remain associated with the person
@@ -53,8 +81,9 @@ sharing their notes.
 ### Recommended: dictate interview answers
 
 Using your voice to dictate answers is highly recommended for a natural
-interview. Select **Dictate**, speak your response, and select **Send**. You can
-also type your response if you prefer or if dictation is unavailable. The
+interview. Select **Dictate**, speak your response, then select **Send**. You
+can also type your response if you prefer or if dictation is unavailable.
+Pressing Enter does not submit an answer; use **Send** to submit. The
 interviewer's questions and responses appear as text on screen. Dictation uses
 your browser's speech service, which may process audio; do not dictate
 sensitive information.
@@ -67,10 +96,23 @@ sensitive information.
    content as appropriate.
 4. Select **Save review**.
 
-Only confirmed notes are published by default. Review notes for accuracy and
-appropriateness before sharing them.
+Only confirmed notes are published by default. Rejected notes remain in the
+review history but are excluded from publishing and export. To reject or
+permanently delete several notes at once, open **Reject or delete selected
+notes**, select them, and choose the appropriate action. Permanent deletion
+requires an explicit confirmation checkbox.
+
+Review notes for accuracy and appropriateness before sharing them.
 
 ## Publish knowledge
+
+The home-page **artifacts waiting for verification and publishing** button
+counts notes that are not rejected and have not been successfully indexed by a
+publish operation. Select it to open the queue, grouped by person and topic.
+Items with pending notes open **Review notes**; confirm or edit them and save
+the review before publishing. Items with only confirmed notes open **Publish to
+Matcha** directly. This is a manual workflow, not an automatic publishing
+queue. New and edited notes remain local until a reviewer publishes them.
 
 1. Open **Publish to Matcha**.
 2. Choose a target Mission where you have edit rights.
@@ -86,8 +128,11 @@ before publishing to production.
 
 ## Export notes
 
-Open **Export** to preview and download the person's non-rejected notes as a
-Markdown file.
+Open **Export** to preview and download the person's pending and confirmed
+notes as a Markdown knowledge file. Rejected notes are excluded. This creates
+a local download only; it does not upload or publish the file to Matcha. The
+Markdown uses the same topic structure and format as the files published to
+Matcha.
 
 ## Find answers
 
@@ -123,7 +168,7 @@ For an initial group of users, deploy a controlled pilot:
    to run:
 
    ```powershell
-   .\.venv\Scripts\python.exe -m streamlit run .\retiree_interviewer_matcha.py --server.headless true --server.address 127.0.0.1 --server.port 8501
+   .\.venv\Scripts\python.exe -m streamlit run .\interviewer_matcha.py --server.headless true --server.address 127.0.0.1 --server.port 8501
    ```
 
    Configure the wrapper to start on boot, restart after unexpected exits, and

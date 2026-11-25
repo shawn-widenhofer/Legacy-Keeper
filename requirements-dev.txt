@@ -1,0 +1,6 @@
+# Dev-only dependencies. Install with:
+#   python -m pip install -r requirements-dev.txt
+# pytest 9.2.0 verified to exist on PyPI with
+# `python -m pip index versions pytest` on 2026-11-17. Python 3.11+.
+-r requirements.txt
+pytest==9.2.0

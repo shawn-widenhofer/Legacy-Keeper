@@ -1,0 +1,571 @@
+"""Legacy Keeper patched-copy tests. No network, no Streamlit UI, no MatchaOS.
+
+Run from the patched folder:  python -m pytest tests/ -q
+"""
+import json
+
+import pytest
+
+import legacy_keeper_common as lkc
+import find_answers
+
+
+# ------------------------------------------------------------------ item 1: scrub
+def test_scrub_text_redacts_identifiers():
+    text = (
+        "Call me at 412-555-0134, SSN 123-45-6789, email jane@example.com, "
+        "MRN 987654, born 01/02/1970."
+    )
+    cleaned = lkc.scrub_text(text)
+    assert "412-555-0134" not in cleaned and "[REDACTED PHONE]" in cleaned
+    assert "123-45-6789" not in cleaned and "[REDACTED SSN]" in cleaned
+    assert "jane@example.com" not in cleaned and "[REDACTED EMAIL]" in cleaned
+    assert "987654" not in cleaned and "[REDACTED MRN]" in cleaned
+    assert "01/02/1970" not in cleaned and "[REDACTED DATE]" in cleaned
+
+
+def test_scrub_text_labelled_dob_and_written_date():
+    cleaned, counts = lkc.scrub_text_with_counts("DOB: March 4, 1980, and 2026-11-17.")
+    assert "March 4, 1980" not in cleaned
+    assert "2026-11-17" not in cleaned
+    assert counts == {"dates": 2}
+
+
+def test_scrub_counts():
+    _, counts = lkc.scrub_text_with_counts(
+        "Call 412-555-0134 or 412-555-0199, born 01/02/1970."
+    )
+    assert counts == {"phone numbers": 2, "dates": 1}
+    assert lkc.format_scrub_counts(counts) == "2 phone numbers, 1 date"
+    assert lkc.format_scrub_counts({}) == "none"
+
+
+def test_scrub_leaves_plain_text_alone():
+    text = "Check the denial letter and call the payer."
+    cleaned, counts = lkc.scrub_text_with_counts(text)
+    assert cleaned == text
+    assert counts == {}
+
+
+# ------------------------------------------------------------------ item 4: topics
+def test_normalize_topic_key():
+    assert lkc.normalize_topic_key("Denials") == lkc.normalize_topic_key("denials") == "denials"
+    assert lkc.normalize_topic_key("Payer Contracts") == "payer-contracts"
+    assert lkc.normalize_topic_key("  ") == "other"
+
+
+def test_group_notes_by_topic_merges_case_variants():
+    notes = lkc.validate_notes([
+        {"topic": "Denials", "text": "First denial note."},
+        {"topic": "denials", "text": "Second denial note."},
+        {"topic": "Payer Contracts", "text": "Payer note."},
+    ])
+    grouped = lkc.group_notes_by_topic(notes)
+    assert set(grouped) == {"denials", "payer-contracts"}
+    assert len(grouped["denials"]["notes"]) == 2
+    assert grouped["denials"]["label"] == "Denials"  # first-seen display label
+
+
+def test_canonical_topic_reuses_existing_label():
+    profile = {"topics": {"Denials": "thin", "Payer Contracts": "covered"}}
+    assert lkc.canonical_topic(profile, "denials") == "Denials"
+    assert lkc.canonical_topic(profile, "New Topic") == "New Topic"
+    assert lkc.canonical_topic(profile, "  ") is None
+    assert lkc.canonical_topic(profile, "Not chosen yet") is None
+
+
+# ------------------------------------------------------------------ item 3: validation
+def test_validate_notes_rejects_empty_text_and_topic():
+    with pytest.raises(ValueError):
+        lkc.validate_notes([{"topic": "Denials", "text": "  "}])
+    with pytest.raises(ValueError):
+        lkc.validate_notes([{"topic": "", "text": "Something."}])
+    with pytest.raises(ValueError):
+        lkc.validate_notes([{"topic": "Denials", "text": "OK."}, {"text": "No topic."}])
+
+
+def test_validate_notes_accepts_star_and_plain_notes():
+    notes = lkc.validate_notes([
+        {"topic": "Denials", "text": "Appeal within 30 days.", "review": "confirmed"},
+        {"topic": "Denials", "text": "STAR note.", "situation": "Claim denied.",
+         "action": "Called the payer.", "result": "Paid."},
+    ])
+    assert len(notes) == 2
+    assert notes[1].has_star
+    assert not notes[0].has_star
+
+
+def test_merge_review_edits_preserves_hidden_fields():
+    original = [{
+        "topic": "Denials", "text": "Old text.", "quote": "Their words.",
+        "session": "s1", "review": "pending", "situation": "Claim denied.",
+        "unverified": True,
+    }]
+    edited = [{
+        "topic": "Denials", "text": "Edited text.", "quote": "Their words.",
+        "session": "s1", "review": "confirmed",
+    }]
+    merged = lkc.merge_review_edits(original, edited)
+    assert merged[0]["text"] == "Edited text."
+    assert merged[0]["review"] == "confirmed"
+    assert merged[0]["session"] == "s1"          # not shown in the editor
+    assert merged[0]["situation"] == "Claim denied."  # STAR field preserved
+    assert merged[0]["unverified"] is True
+
+
+def test_update_note_reviews_rejects_only_selected_notes():
+    notes = [
+        {"text": "One", "review": "pending"},
+        {"text": "Two", "review": "confirmed"},
+    ]
+    updated = lkc.update_note_reviews(notes, [0], "rejected")
+    assert updated[0]["review"] == "rejected"
+    assert updated[1]["review"] == "confirmed"
+
+
+def test_delete_notes_removes_only_selected_indexes():
+    notes = [
+        {"text": "One"},
+        {"text": "Two"},
+        {"text": "Three"},
+    ]
+    remaining = lkc.delete_notes(notes, [1])
+    assert [note["text"] for note in remaining] == ["One", "Three"]
+
+
+def test_cancel_session_removes_saved_session_and_new_topic(tmp_path, monkeypatch):
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+    lkc.st.session_state.profile = {
+        "name": "Jane Doe",
+        "topics": {"Accidental topic": "untouched"},
+        "current_topic": "Accidental topic",
+    }
+    session_dir = tmp_path / "jane-doe" / "sessions"
+    session_dir.mkdir(parents=True)
+    session = {
+        "id": "cancel-me",
+        "created_topics": ["Accidental topic"],
+    }
+    lkc.save_json(session_dir / "cancel-me.json", session)
+    lkc.st.session_state.session = session
+
+    lkc.cancel_session()
+
+    assert lkc.st.session_state.session is None
+    assert not (session_dir / "cancel-me.json").exists()
+    assert "Accidental topic" not in lkc.st.session_state.profile["topics"]
+
+
+def test_cancel_session_removes_placeholder_topic(tmp_path, monkeypatch):
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+    lkc.st.session_state.profile = {
+        "name": "Jane Doe",
+        "topics": {"Not chosen yet": "untouched", "Real topic": "covered"},
+        "current_topic": None,
+    }
+    lkc.st.session_state.session = {
+        "id": "cancel-placeholder",
+        "existing_topics": ["Not chosen yet", "Real topic"],
+        "created_topics": ["Not chosen yet"],
+    }
+
+    lkc.cancel_session()
+
+    assert "Not chosen yet" not in lkc.st.session_state.profile["topics"]
+    assert "Real topic" in lkc.st.session_state.profile["topics"]
+
+
+def test_cancel_session_removes_topics_added_by_switch(tmp_path, monkeypatch):
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+    lkc.st.session_state.profile = {
+        "name": "Jane Doe",
+        "topics": {
+            "Existing topic": "covered",
+            "Initial topic": "untouched",
+            "Switched topic": "untouched",
+        },
+        "current_topic": "Switched topic",
+    }
+    session_dir = tmp_path / "jane-doe" / "sessions"
+    session_dir.mkdir(parents=True)
+    lkc.st.session_state.session = {
+        "id": "cancel-switch",
+        "existing_topics": ["Existing topic"],
+        "created_topics": ["Initial topic", "Switched topic"],
+        "initial_topic": "Initial topic",
+        "current_topic": "Switched topic",
+    }
+
+    lkc.cancel_session()
+
+    assert "Initial topic" not in lkc.st.session_state.profile["topics"]
+    assert "Switched topic" not in lkc.st.session_state.profile["topics"]
+    assert "Existing topic" in lkc.st.session_state.profile["topics"]
+    assert lkc.st.session_state.profile["current_topic"] is None
+
+
+# ------------------------------------------------------------------ item 3: strict JSON
+def test_parse_turn_strict_accepts_valid():
+    turn = lkc.parse_turn_strict('{"say": "What happened next?", "notes": ["x"]}')
+    assert turn["say"] == "What happened next?"
+    assert turn["notes"] == ["x"]
+
+
+def test_parse_turn_strict_rejects_malformed_and_missing_say():
+    with pytest.raises(ValueError):
+        lkc.parse_turn_strict("not json at all")
+    with pytest.raises(ValueError):
+        lkc.parse_turn_strict('{"say": "unterminated')
+    with pytest.raises(ValueError):
+        lkc.parse_turn_strict('{"notes": ["no say here"]}')
+    with pytest.raises(ValueError):
+        lkc.parse_turn_strict('{"say": "   "}')
+
+
+def test_parse_coverage_strict():
+    result = lkc.parse_coverage_strict(
+        '{"statuses": {"Denials": "thin"}, "gaps": ["Ask about appeals."]}')
+    assert result["statuses"] == {"Denials": "thin"}
+    with pytest.raises(ValueError):
+        lkc.parse_coverage_strict('{"say": "wrong shape for coverage"}')
+    with pytest.raises(ValueError):
+        lkc.parse_coverage_strict("no json")
+
+
+# ------------------------------------------------------------------ item 2: one writer
+def _sample_notes():
+    return lkc.validate_notes([
+        {"topic": "Denials", "text": "Appeal within 30 days of the denial.",
+         "quote": "You have 30 days, call 412-555-0134.", "session": "s1",
+         "review": "confirmed", "situation": "Claim denied for missing auth.",
+         "task": "Get the claim paid.", "action": "Called the payer with the auth.",
+         "result": "Paid in full.", "tried_first": "Rebilled as-is.",
+         "signal_for_junior": "Denial code CO-197.", "who_else": "Utilization review."},
+        {"topic": "Denials", "text": "Keep the denial letter with the claim.",
+         "session": "s1", "review": "confirmed"},
+        {"topic": "Denials", "text": "I think the payer changed the fax number.",
+         "session": "s1", "review": "pending", "unverified": True},
+    ])
+
+
+def test_render_topic_file():
+    profile = {"name": "Jane Doe", "role": "Billing Lead", "months": 3}
+    output = lkc.render_topic_file(profile, "Denials", _sample_notes())
+    assert output.startswith("---\n")
+    assert 'id: "jane-doe-denials"' in output
+    assert 'person: "Jane Doe"' in output
+    assert 'status: "published"' in output
+    assert "## Key situations" in output
+    assert "## Captured notes" in output
+    assert "## Unverified / anecdotal" in output
+    assert "Status: confirmed" in output
+    assert "Status: unreviewed" in output
+    assert "412-555-0134" not in output  # scrubbed in the rendered quote
+    assert "[REDACTED PHONE]" in output
+    assert "Claim denied for missing auth." in output
+
+
+def test_render_export_uses_same_writer():
+    profile = {"name": "Jane Doe", "role": "Billing Lead", "months": 3,
+               "topics": {"Denials": "covered"}}
+    output = lkc.render_export_markdown(profile, _sample_notes())
+    assert "# Knowledge base overview: Jane Doe" in output
+    assert "# Denials" in output
+    assert "## Key situations" in output
+
+
+# ------------------------------------------------------------------ pause/resume math
+def test_session_elapsed_seconds_paused_time_excluded():
+    paused = {"started": 1000.0, "active_seconds": 120.0, "active_started_at": None}
+    assert lkc.session_elapsed_seconds(paused, now=9999.0) == 120.0
+    active = {"started": 1000.0, "active_seconds": 120.0, "active_started_at": 1000.0}
+    assert lkc.session_elapsed_seconds(active, now=1060.0) == 180.0
+    legacy = {"started": 1000.0, "active_seconds": None}
+    assert lkc.session_elapsed_seconds(legacy, now=1100.0) == 100.0
+
+
+# ------------------------------------------------------------------ dashboard stats
+def test_capture_statistics_counts_published_artifacts(tmp_path, monkeypatch):
+    person_dir = tmp_path / "jane-doe"
+    person_dir.mkdir()
+    published_note = {
+        "topic": "Denials",
+        "text": "Published note.",
+        "review": "confirmed",
+    }
+    another_published_note = {
+        "topic": "Denials",
+        "text": "Another published note.",
+        "review": "confirmed",
+    }
+    pending_note = {
+        "topic": "Denials",
+        "text": "Not yet published.",
+        "review": "pending",
+    }
+    other_topic_note = {
+        "topic": "Appeals",
+        "text": "Published appeal note.",
+        "review": "confirmed",
+    }
+    (person_dir / "profile.json").write_text(json.dumps({
+        "name": "Jane Doe",
+        "publish": {
+            "folder_id": "folder-1",
+            "note_signatures": [
+                lkc.note_publication_signature(published_note),
+                lkc.note_publication_signature(another_published_note),
+                lkc.note_publication_signature(other_topic_note),
+            ],
+        },
+    }))
+    (person_dir / "notes.json").write_text(json.dumps([
+        published_note, another_published_note, pending_note, other_topic_note,
+    ]))
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+
+    stats = lkc.capture_statistics()
+
+    assert stats["artifacts_published"] == 2
+    assert stats["notes_waiting_to_publish"] == 1
+
+
+def test_capture_statistics_uses_published_topic_metadata(tmp_path, monkeypatch):
+    person_dir = tmp_path / "jane-doe"
+    person_dir.mkdir()
+    (person_dir / "profile.json").write_text(json.dumps({
+        "name": "Jane Doe",
+        "publish": {
+            "folder_id": "folder-1",
+            "note_signatures": ["a", "b", "c"],
+            "published_topics": ["denials", "denials", "appeals"],
+        },
+    }))
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+
+    assert lkc.capture_statistics()["artifacts_published"] == 2
+
+
+def test_capture_statistics_returns_zero_published_without_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path / "missing")
+
+    assert lkc.capture_statistics()["artifacts_published"] == 0
+
+
+# ------------------------------------------------------------------ item 6: score threshold
+def test_filter_sources_by_score():
+    sources = [
+        {"file_name": "a.md", "score": 0.9},
+        {"file_name": "b.md", "score": 0.1},
+        {"file_name": "c.md"},  # no score: kept
+    ]
+    kept = lkc._filter_sources_by_score(sources)
+    assert [s["file_name"] for s in kept] == ["a.md", "c.md"]
+
+
+def test_filter_sources_skipped_on_0_100_scale():
+    sources = [{"file_name": "a.md", "score": 90}, {"file_name": "b.md", "score": 10}]
+    assert lkc._filter_sources_by_score(sources) == sources
+
+
+# ------------------------------------------------------------------ item 5: per-folder withholding
+def test_query_withholds_only_warned_folder(monkeypatch):
+    def fake_ask(folder_id, question, history):
+        if folder_id == "f-bad":
+            return ("bad answer",
+                    [{"file_name": "bad.md", "score": 0.9, "contents": "bad"}],
+                    "indexing warning")
+        return ("good answer",
+                [{"file_name": "good.md", "score": 0.9,
+                  "contents": "## Captured notes\n- note\n  - Status: confirmed"}],
+                "")
+
+    monkeypatch.setattr(find_answers, "ask_folder", fake_ask)
+    bases = [
+        {"name": "Alice", "folder_id": "f-bad"},
+        {"name": "Bob", "folder_id": "f-good"},
+    ]
+    answer, sources, warnings = find_answers.query_entire_knowledge_base(
+        "How do I appeal?", [], bases)
+    assert "good answer" in answer
+    assert "bad answer" not in answer
+    assert [s["file_name"] for s in sources] == ["good.md"]
+    assert warnings == ["Alice: indexing warning"]
+
+
+def test_query_withholds_all_when_no_good_sources(monkeypatch):
+    def fake_ask(folder_id, question, history):
+        return ("", [], "indexing warning")
+
+    monkeypatch.setattr(find_answers, "ask_folder", fake_ask)
+    answer, sources, warnings = find_answers.query_entire_knowledge_base(
+        "How do I appeal?", [], [{"name": "Alice", "folder_id": "f-bad"}])
+    assert answer == ""
+    assert sources == []
+    assert warnings == ["Alice: indexing warning"]
+
+
+# ------------------------------------------------------------------ item 5: source display
+def test_describe_source():
+    contents = (
+        "## Key situations\n- note\n  - Status: confirmed\n"
+        "## Unverified / anecdotal\n- a rumour"
+    )
+    desc = find_answers.describe_source({"contents": contents})
+    assert desc["section"] == "Unverified / anecdotal"
+    assert desc["status"] == "confirmed"
+    assert desc["unverified"] is True
+    assert find_answers.describe_source({"contents": "no headings"})["section"] == "Unknown section"
+
+
+def test_answer_text_for_display_unwraps_interviewer_json():
+    answer = '{"say":"The retiree did not cover this topic.","topic":"SQL","notes":[]}'
+    assert find_answers.answer_text_for_display(answer) == (
+        "The retiree did not cover this topic."
+    )
+    assert find_answers.answer_text_for_display(
+        "```json\n" + answer + "\n```"
+    ) == "The retiree did not cover this topic."
+    assert find_answers.answer_text_for_display("A regular answer.") == (
+        "A regular answer."
+    )
+
+
+def test_one_citation_per_retiree_keeps_best_source():
+    sources = [
+        {"knowledge_base": "Rushi", "file_name": "first.md", "score": "0.61"},
+        {"knowledge_base": "Shawn", "file_name": "shawn.md", "score": "0.72"},
+        {"knowledge_base": "Rushi", "file_name": "best.md", "score": "67%"},
+    ]
+    citations = find_answers.one_citation_per_retiree(sources)
+    assert [(source["knowledge_base"], source["file_name"]) for source in citations] == [
+        ("Rushi", "best.md"),
+        ("Shawn", "shawn.md"),
+    ]
+
+
+def test_query_omits_retirees_who_did_not_cover_the_topic(monkeypatch):
+    def fake_ask(folder_id, question, history):
+        if folder_id == "f-no-answer":
+            return (
+                "The retiree did not cover what to do when SQL output is missing.",
+                [{
+                    "file_name": "retrofit-analysis-problems.md",
+                    "contents": "Specific details are not yet captured.",
+                    "score": 0.9,
+                }],
+                "",
+            )
+        if folder_id == "f-empty":
+            return ("", [], "")
+        return (
+            "The retiree explained the SQL output troubleshooting steps.",
+            [{"file_name": "sql-help.md", "score": 0.8}],
+            "",
+        )
+
+    monkeypatch.setattr(find_answers, "ask_folder", fake_ask)
+    answer, sources, warnings = find_answers.query_entire_knowledge_base(
+        "The end user has reported no SQL output from last night. What should we do?",
+        [],
+        [
+            {"name": "Rushi", "folder_id": "f-no-answer"},
+            {"name": "Empty answer", "folder_id": "f-empty"},
+            {"name": "Shawn", "folder_id": "f-answer"},
+        ],
+    )
+    assert "Rushi" not in answer
+    assert "Empty answer" not in answer
+    assert "Shawn" in answer
+    assert [source["knowledge_base"] for source in sources] == ["Shawn"]
+    assert warnings == []
+
+
+def test_no_coverage_detection_ignores_later_caveats():
+    assert find_answers.retiree_did_not_cover_topic(
+        "Based on the documents (topic.md), the retiree did not cover this question."
+    )
+    assert find_answers.retiree_did_not_cover_topic(
+        "The provided documents from the retired Desktop Support Analyst do not "
+        "cover missing overnight SQL output, as the retiree only discussed network "
+        "connectivity."
+    )
+    assert not find_answers.retiree_did_not_cover_topic(
+        "The documents explain the troubleshooting steps. The retiree did not cover "
+        "the separate question about root cause."
+    )
+
+
+def test_query_keeps_matching_sources_when_generated_answer_is_empty(monkeypatch):
+    source = {
+        "file_name": "halt-query-queue.md",
+        "contents": "## Key situations\nThe halt query queue can stop processing.",
+        "score": 0.9,
+    }
+    monkeypatch.setattr(
+        find_answers,
+        "ask_folder",
+        lambda folder_id, question, history: ("", [source], ""),
+    )
+    answer, sources, warnings = find_answers.query_entire_knowledge_base(
+        "How do I troubleshoot the Halt query queue?",
+        [],
+        [{"name": "Shawn", "folder_id": "shawn"}],
+    )
+    assert "supporting passages were found" in answer
+    assert [item["file_name"] for item in sources] == ["halt-query-queue.md"]
+    assert warnings == []
+
+
+def test_query_uses_concise_message_if_model_denies_matching_source(monkeypatch):
+    source = {
+        "file_name": "troubleshooting-odbc.md",
+        "contents": (
+            "When there is no SQL output, orphaned SQL Zero TCP jobs can be cleared "
+            "by rebooting the client machine."
+        ),
+        "score": 0.9,
+    }
+    monkeypatch.setattr(
+        find_answers,
+        "ask_folder",
+        lambda folder_id, question, history: (
+            "The provided documents from the retired Desktop Support Analyst do not "
+            "cover missing overnight SQL output, as the retiree only discussed network "
+            "connectivity.",
+            [source],
+            "",
+        ),
+    )
+    answer, sources, warnings = find_answers.query_entire_knowledge_base(
+        "The end user has reported no SQL output from last night. What should we do?",
+        [],
+        [{"name": "Desktop Support Analyst", "folder_id": "desktop-support"}],
+    )
+    assert "relevant passage" in answer
+    assert "SQL Zero TCP jobs can be cleared" not in answer
+    assert "do not cover" not in answer
+    assert [item["file_name"] for item in sources] == ["troubleshooting-odbc.md"]
+    assert warnings == []
+
+
+def test_searching_sayings_has_thirty_entries():
+    assert len(find_answers.SEARCHING_SAYINGS) == 30
+
+
+# ------------------------------------------------------------------ item 8: miss + feedback logs
+def test_log_qa_miss_and_feedback(tmp_path, monkeypatch):
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+    lkc.log_qa_miss("How do I appeal?", [{"name": "Jane"}], ["Jane: warning"])
+    lines = (tmp_path / "qa_misses.jsonl").read_text().strip().splitlines()
+    record = json.loads(lines[0])
+    assert record["question"] == "How do I appeal?"
+    assert record["knowledge_bases"] == ["Jane"]
+    assert record["warnings"] == ["Jane: warning"]
+    assert record["timestamp"]
+
+    lkc.log_qa_feedback("How do I appeal?", "An answer." * 100, 2)
+    feedback = json.loads((tmp_path / "qa_feedback.jsonl").read_text().strip())
+    assert feedback["question"] == "How do I appeal?"
+    assert feedback["sources"] == 2
+    assert len(feedback["answer_excerpt"]) == 500

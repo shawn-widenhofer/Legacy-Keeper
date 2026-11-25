@@ -7,6 +7,7 @@
       :root {
         color-scheme: dark;
         font-family: sans-serif;
+        font-size: 0.95rem;
         color: #ffffff;
         background: #383392;
       }
@@ -30,7 +31,7 @@
       textarea {
         display: block;
         width: 100%;
-        min-height: 6rem;
+        min-height: 4.5rem;
         resize: vertical;
         padding: 0.75rem;
         border: 1px solid #707cf1;
@@ -107,6 +108,7 @@
       let recognition = null;
       let interimText = "";
       let submitId = "";
+      let pendingSubmit = false;
 
       function sendMessage(type, extra = {}) {
         window.parent.postMessage(
@@ -121,7 +123,25 @@
       }
 
       function updateControls() {
-        submitButton.disabled = !textarea.value.trim();
+        submitButton.disabled = pendingSubmit || !textarea.value.trim();
+      }
+
+      function submitMessage() {
+        const text = textarea.value.trim();
+        if (!text || pendingSubmit) return;
+        pendingSubmit = true;
+        textarea.readOnly = true;
+        status.textContent = "Sending…";
+        updateControls();
+        submitId =
+          typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random()}`;
+        sendMessage("streamlit:setComponentValue", {
+          value: { text, submit_id: submitId },
+        });
+        textarea.value = "";
+        updateControls();
       }
 
       function startDictation() {
@@ -203,26 +223,19 @@
 
       dictateButton.addEventListener("click", startDictation);
       textarea.addEventListener("input", updateControls);
-      submitButton.addEventListener("click", () => {
-        const text = textarea.value.trim();
-        if (!text) return;
-        submitId =
-          typeof crypto.randomUUID === "function"
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.random()}`;
-        sendMessage("streamlit:setComponentValue", {
-          value: { text, submit_id: submitId },
-        });
-        textarea.value = "";
+      textarea.addEventListener("input", () => {
         status.textContent = "";
-        updateControls();
       });
+      submitButton.addEventListener("click", submitMessage);
 
       window.addEventListener("message", (event) => {
         if (event.data?.type !== "streamlit:render") return;
         const args = event.data.args || {};
         label.textContent = args.label || "Message";
         textarea.placeholder = args.placeholder || "";
+        pendingSubmit = false;
+        textarea.readOnly = false;
+        status.textContent = "";
         updateControls();
         setReady();
       });

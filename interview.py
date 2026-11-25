@@ -7,18 +7,29 @@ from legacy_keeper_common import (
     DEFAULT_MISSION,
     STATUS_ICON,
     all_notes,
+    delete_notes,
     dictation_input,
     end_session,
+    format_scrub_counts,
     list_missions,
     list_sessions,
     load_json,
+    merge_review_edits,
+    pause_session,
+    persist_session,
     publish,
+    cancel_session,
     rdir,
+    render_export_markdown,
     run_turn,
+    resume_session,
     save_json,
     save_profile,
+    session_elapsed_seconds,
     slug,
     start_session,
+    update_note_reviews,
+    validate_notes,
 )
 
 
@@ -57,7 +68,7 @@ def render():
                 "Months until retirement", 0, 60, profile0.get("months", 6),
                 disabled=active_session)
             minutes = st.number_input(
-                "Session length (min)", 10, 120, profile0.get("minutes", 40),
+                "Session length (min)", 5, 120, profile0.get("minutes", 10),
                 disabled=active_session)
             if st.button("Save profile", disabled=active_session):
                 if not name.strip():
@@ -86,39 +97,17 @@ def render():
                 st.caption("Topics will be added as they come up in interviews.")
 
             if st.session_state.session is None:
-                if st.button("▶ Start open-topic interview", type="primary"):
+                if st.button(
+                    "▶ Start open-topic interview",
+                    type="primary",
+                    key="start-open-topic-interview",
+                ):
                     try:
                         with st.spinner("Starting..."):
                             start_session()
                     except Exception as exc:
                         st.session_state.session = None
                         st.error(f"Could not start: {exc}")
-                    else:
-                        st.rerun()
-
-            else:
-                phase = st.session_state.session.get("phase", "interview")
-                if phase == "ready_to_end":
-                    if st.button("■ Complete session + coverage check"):
-                        try:
-                            with st.spinner("Checking coverage..."):
-                                end_session()
-                        except Exception as exc:
-                            st.error(f"Coverage check failed (session is still saved): {exc}")
-                        else:
-                            st.rerun()
-                elif phase == "final_answer":
-                    st.caption("Answer the final open-ended question, then complete the session.")
-                elif st.button("■ Ask final open-ended question"):
-                    try:
-                        with st.spinner("Preparing the final question..."):
-                            run_turn(
-                                "Ask the final open-ended question now.",
-                                hidden=True,
-                                turn_mode="final_question",
-                            )
-                    except Exception as exc:
-                        st.error(f"Could not prepare the final question: {exc}")
                     else:
                         st.rerun()
 
@@ -133,6 +122,7 @@ def render():
         ["Interview", "Review notes", "Publish to Matcha", "Export"],
         horizontal=True,
         label_visibility="collapsed",
+        key="capture_view",
     )
 
     if view == "Interview":
@@ -144,6 +134,50 @@ def render():
                 for gap in profile["last_gaps"]:
                     st.write(f"- {gap}")
             history = list_sessions(profile["name"])
+            resumable_phases = {
+                "interview", "final_answer", "confirm_end", "ready_to_end", "paused",
+            }
+            resumable = [
+                saved for saved in history
+                if not saved.get("ended")
+                and (
+                    saved.get("phase") in resumable_phases
+                    or "active_seconds" in saved
+                )
+            ]
+            if resumable:
+                with st.expander("Resume a saved interview"):
+                    for saved in resumable:
+                        topic = (
+                            saved.get("initial_topic")
+                            or saved.get("current_topic")
+                            or "Topic not chosen yet"
+                        )
+                        started = time.strftime(
+                            "%Y-%m-%d %H:%M",
+                            time.localtime(saved.get("started", 0)),
+                        )
+                        if saved.get("phase") == "final_answer":
+                            status = "Final question asked; answer to finish"
+                        elif saved.get("phase") == "confirm_end":
+                            status = "Final response saved; confirmation pending"
+                        elif saved.get("phase") == "ready_to_end":
+                            status = "Saved; coverage check can be retried"
+                        elif saved.get("phase") == "paused":
+                            status = "Paused"
+                        else:
+                            status = "In progress / saved"
+                        st.caption(f"{status} · {started} · {topic}")
+                        if st.button(
+                            f"Resume interview · {topic}",
+                            key=f"resume-{saved.get('id')}",
+                        ):
+                            try:
+                                resume_session(profile["name"], saved["id"])
+                            except Exception as exc:
+                                st.error(f"Could not resume interview: {exc}")
+                            else:
+                                st.rerun()
             if history:
                 st.subheader("Interview history")
                 for saved in history[:10]:
@@ -162,35 +196,146 @@ def render():
                         f"{len(saved.get('notes', []))} notes · {status}"
                     )
         else:
-            elapsed = (time.time() - session["started"]) / 60
+            elapsed = session_elapsed_seconds(session) / 60
             topic = session.get("current_topic") or "Choose a topic to discuss"
             st.caption(
                 f"Topic: **{topic}** · "
                 f"{elapsed:.0f}/{profile['minutes']} min · "
                 f"{len(session['notes'])} notes this session"
             )
-            for message in session["history"]:
-                if message.get("hidden"):
-                    continue
-                if message["role"] == "assistant":
-                    st.chat_message("assistant").write(
-                        message.get("say") or message["content"])
-                else:
-                    st.chat_message("user").write(message["content"])
-            st.info(
-                "Using your voice to dictate answers is highly recommended. "
-                "Select Dictate, speak your response, then select Send. You can also type. "
-                "Dictation uses your browser's speech service, which may process audio; "
-                "do not dictate sensitive information."
+            with st.container(height=400, border=True):
+                for message in session["history"]:
+                    if message.get("hidden"):
+                        continue
+                    if message["role"] == "assistant":
+                        st.chat_message("assistant").write(
+                            message.get("say") or message["content"])
+                    else:
+                        st.chat_message("user").write(message["content"])
+            has_visible_answer = any(
+                message.get("role") == "user" and not message.get("hidden")
+                for message in session["history"]
             )
+            if not has_visible_answer:
+                st.markdown(
+                    "**Using your voice to dictate answers is highly recommended. "
+                    "Select Dictate, speak your response, then select Send. You can also type. "
+                    "Dictation uses your browser's speech service, which may process audio; "
+                    "do not dictate sensitive information.**"
+                )
             phase = session.get("phase", "interview")
             if phase == "ready_to_end":
-                st.info("The final response is saved. Complete the session from the sidebar.")
-            else:
+                error = session.get("coverage_error")
+                if error:
+                    st.warning(
+                        f"The final response is saved, but the coverage check failed: {error} "
+                        "Retry it below."
+                    )
+                else:
+                    st.info("The final response is saved. Retry the coverage check below.")
+                if st.button("Retry coverage check and complete", type="primary"):
+                    try:
+                        with st.spinner("Checking coverage..."):
+                            end_session()
+                    except Exception as exc:
+                        session["coverage_error"] = str(exc)
+                        persist_session()
+                        st.error(f"Coverage check failed (the session is saved): {exc}")
+                    else:
+                        st.rerun()
+            elif phase == "confirm_end":
+                st.info("Review the final response, then confirm to end the interview.")
+                confirm_col, continue_col = st.columns(2)
+                with confirm_col:
+                    if st.button("✓ Confirm and end session", type="primary"):
+                        try:
+                            with st.spinner("Checking coverage..."):
+                                end_session()
+                        except Exception as exc:
+                            st.session_state.session["phase"] = "ready_to_end"
+                            st.session_state.session["coverage_error"] = str(exc)
+                            persist_session()
+                            st.error(f"Coverage check failed (the session is saved): {exc}")
+                        else:
+                            st.rerun()
+                with continue_col:
+                    if st.button("Continue interview"):
+                        session["phase"] = "interview"
+                        session.pop("coverage_error", None)
+                        persist_session()
+                        st.rerun()
+            elif phase == "final_answer":
+                st.info(
+                    "End now is in progress: answer the final open-ended question below. "
+                    "Then confirm to complete the session, or continue the interview."
+                )
+                continue_col, pause_col = st.columns(2)
+                with continue_col:
+                    if st.button("Continue interview"):
+                        session["phase"] = "interview"
+                        persist_session()
+                        st.rerun()
+                with pause_col:
+                    if st.button("⏸ Pause / save progress"):
+                        try:
+                            pause_session()
+                        except Exception as exc:
+                            st.error(f"Could not pause interview: {exc}")
+                        else:
+                            st.rerun()
+            elif phase == "interview":
+                end_col, pause_col = st.columns(2)
+                with end_col:
+                    if st.button("■ End now", type="primary"):
+                        try:
+                            with st.spinner("Preparing the final question..."):
+                                run_turn(
+                                    "The interviewer is ending the session now. Ask one final, open-ended question inviting any additional comments or open discussion, then wait for the answer.",
+                                    hidden=True,
+                                    turn_mode="final_question",
+                                )
+                        except Exception as exc:
+                            st.error(f"Could not prepare the final question: {exc}")
+                        else:
+                            st.rerun()
+                with pause_col:
+                    if st.button("⏸ Pause / save progress"):
+                        try:
+                            pause_session()
+                        except Exception as exc:
+                            st.error(f"Could not pause interview: {exc}")
+                        else:
+                            st.rerun()
+            if not has_visible_answer:
+                with st.expander("Cancel interview"):
+                    st.warning(
+                        "This discards this interview and its unsaved session notes. "
+                        "Notes already saved by a previous completed session are not removed."
+                    )
+                    cancel_confirmed = st.checkbox(
+                        "I confirm that I want to discard this interview",
+                        key="confirm_cancel_interview",
+                    )
+                    if st.button(
+                        "Cancel and discard interview",
+                        type="secondary",
+                        disabled=not cancel_confirmed,
+                    ):
+                        try:
+                            cancel_session()
+                        except Exception as exc:
+                            st.error(f"Could not cancel the interview: {exc}")
+                        else:
+                            st.success("Interview discarded.")
+                            st.rerun()
+            if phase in ("interview", "final_answer"):
                 answer_event = dictation_input(
                     "Your answer",
                     "Share your answer or any additional documentation...",
-                    key="interview_answer_input",
+                    key=(
+                        "interview_answer_input-"
+                        + str(st.session_state.get("last_interview_submission") or "initial")
+                    ),
                 )
                 if (
                     isinstance(answer_event, dict)
@@ -200,8 +345,9 @@ def render():
                 ):
                     prompt = answer_event["text"].strip()
                     st.chat_message("user").write(prompt)
+                    st.session_state.last_interview_submission = answer_event["submit_id"]
                     try:
-                        with st.spinner("..."):
+                        with st.spinner("Processing your answer and preparing the next question..."):
                             run_turn(
                                 prompt,
                                 turn_mode=(
@@ -213,7 +359,6 @@ def render():
                     except Exception as exc:
                         st.error(f"Model call failed, please resend your answer: {exc}")
                     else:
-                        st.session_state.last_interview_submission = answer_event["submit_id"]
                         st.rerun()
 
     elif view == "Review notes":
@@ -225,6 +370,10 @@ def render():
         if not notes:
             st.info("No notes yet. End a session to move its notes here.")
         else:
+            st.caption(
+                "Reject keeps the note in review history but excludes it from publishing "
+                "and export. Delete permanently removes it."
+            )
             edited = st.data_editor(
                 notes,
                 num_rows="dynamic",
@@ -239,8 +388,57 @@ def render():
             if st.button("Save review"):
                 if hasattr(edited, "to_dict"):
                     edited = edited.to_dict("records")
-                save_json(rdir(profile["name"]) / "notes.json", edited)
-                st.success("Saved.")
+                try:
+                    merged = merge_review_edits(notes, edited)
+                    validate_notes(merged)
+                except ValueError as exc:
+                    st.error(f"Could not save review: {exc}")
+                else:
+                    save_json(rdir(profile["name"]) / "notes.json", merged)
+                    st.success("Saved.")
+
+            with st.expander("Reject or delete selected notes"):
+                selected_indexes = st.multiselect(
+                    "Select notes",
+                    options=list(range(len(notes))),
+                    format_func=lambda index: (
+                        f"{notes[index].get('topic') or 'Other'} — "
+                        f"{str(notes[index].get('text') or '')[:100]}"
+                    ),
+                    key="review_selected_notes",
+                )
+                reject_col, delete_col = st.columns(2)
+                with reject_col:
+                    if st.button(
+                        "Reject selected",
+                        disabled=not selected_indexes,
+                    ):
+                        rejected = update_note_reviews(
+                            notes, selected_indexes, "rejected"
+                        )
+                        save_json(rdir(profile["name"]) / "notes.json", rejected)
+                        st.success(
+                            f"Rejected {len(selected_indexes)} selected "
+                            f"{'note' if len(selected_indexes) == 1 else 'notes'}."
+                        )
+                        st.rerun()
+                with delete_col:
+                    delete_confirmed = st.checkbox(
+                        "Permanently delete these notes",
+                        key="review_delete_confirm",
+                    )
+                    if st.button(
+                        "Delete selected",
+                        disabled=not (selected_indexes and delete_confirmed),
+                        type="primary",
+                    ):
+                        remaining = delete_notes(notes, selected_indexes)
+                        save_json(rdir(profile["name"]) / "notes.json", remaining)
+                        st.success(
+                            f"Deleted {len(selected_indexes)} selected "
+                            f"{'note' if len(selected_indexes) == 1 else 'notes'}."
+                        )
+                        st.rerun()
 
     elif view == "Publish to Matcha":
         st.write(
@@ -299,6 +497,12 @@ def render():
                 st.error(f"Publish failed: {exc}")
             else:
                 st.success("Published.")
+                scrub_counts = (profile.get("publish") or {}).get("scrub_counts") or {}
+                if scrub_counts:
+                    st.info(
+                        f"Scrubbed before publish: {format_scrub_counts(scrub_counts)}. "
+                        "Regex scrub is a tripwire, not a guarantee — human review still applies."
+                    )
                 st.dataframe(results)
                 if any(result["warnings"] or not result["indexed"] for result in results):
                     st.warning(
@@ -307,22 +511,23 @@ def render():
                     )
 
     elif view == "Export":
+        # Patched item 2: export is the same writer publish() uses, so the
+        # exported file is the file the Q&A side reads, by construction.
+        st.write(
+            "The export downloads a Markdown knowledge file for this person. "
+            "It includes pending and confirmed notes, excludes rejected notes, "
+            "and does not upload anything to Matcha."
+        )
         notes = [
             note for note in all_notes(profile["name"])
             if note.get("review") != "rejected"
         ]
-        markdown = [f"# Knowledge base: {profile['name']} ({profile['role']})", ""]
-        for topic in profile["topics"]:
-            items = [note for note in notes if note.get("topic") == topic]
-            if items:
-                markdown.append(f"## {topic}")
-                markdown += [
-                    f"- {'✔ ' if note.get('review') == 'confirmed' else ''}"
-                    f"{note.get('text') if isinstance(note.get('text'), str) else ''}"
-                    for note in items
-                ]
-                markdown.append("")
-        output = "\n".join(markdown)
+        try:
+            validated = validate_notes(notes)
+        except ValueError as exc:
+            st.error(f"Export blocked — invalid notes: {exc}")
+            return
+        output = render_export_markdown(profile, validated)
         st.download_button(
             "Download Markdown",
             output,

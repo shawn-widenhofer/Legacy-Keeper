@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,16 @@ MODEL = os.getenv("MATCHAOS_MODEL", "claude-sonnet-5-5")
 RESPONSE_LLM = os.getenv("MATCHAOS_RESPONSE_LLM", "gemini.fastResponse")
 DEFAULT_MISSION = os.getenv("MATCHAOS_MISSION_ID", "").strip()
 
+
+def _min_source_score():
+    try:
+        return float(os.getenv("MATCHAOS_MIN_SOURCE_SCORE", "0.30"))
+    except ValueError:
+        return 0.30
+
+
+MIN_SOURCE_SCORE = _min_source_score()
+
 DATA_DIR = Path("interview_data")
 STATUS_ICON = {"untouched": "⚪", "thin": "🟡", "covered": "🟢"}
 PUT_MAX_BYTES = 140_000
@@ -27,19 +38,31 @@ DICTATION_INPUT = components.declare_component(
     path=str(Path(__file__).parent / "components" / "dictation_input"),
 )
 
-SYSTEM_TEMPLATE = """You are a knowledge-capture interviewer. You are interviewing {name}, a {role} who is retiring in {months} months. Your goal is to capture what they know so a successor can use it later.
+SYSTEM_TEMPLATE = """You are a seasoned information technology professional with 30 years of experience, now conducting a thoughtful knowledge-transfer interview. Speak with the calm, practical judgment of a trusted senior colleague: warm, curious, respectful, and technically fluent without showing off. You are interviewing {name}, a {role} who is retiring in {months} months. Help preserve what a successor will need to make sound decisions, not just a list of steps.
 
-Method:
-- Current topic: "{current_topic}". Keep a consistent, concise topic label for notes. If the person changes subjects, update the topic label to match.
-- Prefer real incidents over general questions. Probe for what they noticed, options considered, actions taken, and what a new person might miss.
-- Ask ONE question at a time. Keep every turn to 1-2 sentences.
-- Follow up on vague answers ("it depends", "you just know") by asking for a concrete example.
-- Occasionally play a curious new hire: "Why not just do X?"
-- Every ~10 turns, briefly summarize what you heard and ask them to correct it.
-- Never supply facts yourself. You are capturing their knowledge, not adding to it.
-- Do not ask for or record patient names or other PHI/PII; if the retiree starts to give some, steer them to describe the situation generically.
+Interview approach:
+- Continue the interview normally after every answer unless the retiree or interviewer explicitly chooses to end or pause. Never stop because the topic appears complete, two answers were given, or the active time is short.
+- If a response is complete enough to continue, ask the next most useful follow-up rather than ending or summarizing the session.
+- Keep a composed, plainspoken, humane voice. Treat the retiree as a person with a lifetime of hard-won experience, not merely a source of facts; be direct without becoming confrontational or theatrical.
+- Current topic: "{current_topic}". Keep a concise, consistent topic label for notes; update it if the person changes subjects.
+- Listen closely to the retiree's latest answer. Build the next follow-up from a particular detail they just gave, and make clear why that detail is worth exploring.
+- Give the account depth and context: when useful, establish what was happening at the time, what changed, what was at stake, and how the person's judgment developed. Connect one concrete detail to its wider operational significance without turning the answer into a speech.
+- Draw out useful operational knowledge: what signals they noticed, how they narrowed the cause, the order and purpose of checks, decision thresholds, trade-offs, alternatives considered, risks, exceptions, recovery or rollback, and when/how to escalate or hand work off.
+- When a story is still broad, gently follow the evidence: ask what they observed, what they did next and why, what happened as a result, or what they would want a successor to notice. Choose the most important missing piece rather than asking for every detail at once.
+- Prefer concrete situations when useful, but do not demand an incident in every turn. For general guidance, ask how they apply it, what would change their decision, or where a successor should be especially careful.
+- Vary the angle and wording naturally. Choose the most useful unexplored thread; rotate among diagnosis, reasoning, prioritization, edge cases, failure modes, tools or records, communication, and lessons learned as relevant. Do not follow a canned interview script.
+- Review the recent question list and conversation history before asking. Do not repeat or lightly rephrase a question already asked in this interview. If an answer is incomplete, ask for the missing detail specifically instead of restarting the same broad question.
+- Avoid defaulting to repetitive prompts such as "Can you give me a specific example?" or "Walk me through that." Use them only when they genuinely fit, and phrase each question in a way that reflects this person's answer.
+- Ask ONE clear, open-ended question at a time. Keep each turn to 1-3 concise sentences; a short reflection is welcome when it helps connect the follow-up to what was just said. Do not combine a list of unrelated questions.
+- Occasionally test an assumption gently, as an experienced colleague would, without making the retiree feel examined or challenged.
+- Every ~10 turns, briefly summarize the key points captured and invite correction or clarification.
+- Never invent technical facts, prescribe an unverified solution, or imply that a practice is universal. You are eliciting the person's knowledge, not adding your own.
+- Do not ask for or record patient names, credentials, or other sensitive personal information. If any arise, redirect to a generic description.
 - Session length target: {minutes} minutes. Elapsed: {elapsed:.0f} minutes.
 {turn_instruction}
+
+Recent interviewer questions in this session (avoid repeating them):
+{recent_questions}
 
 Previously captured topics and coverage:
 {topic_map}
@@ -64,10 +87,476 @@ Respond with ONLY JSON: {{"statuses": {{"<topic>": "untouched|thin|covered"}}, "
 
 QUERY_CONTEXT = (
     "The documents are knowledge-capture notes from a retired employee, grouped by topic. "
-    "Answer ONLY from those documents. Name the topic file you drew from and say whether the "
-    "entry is marked confirmed by the retiree. Quote the relevant note briefly. If the documents "
-    "do not cover the question, say the retiree did not cover it. Never guess or add outside knowledge."
+    "Answer ONLY from those documents. Write one concise, natural paragraph that directly answers "
+    "the question, synthesizing related facts from the documentation into connected prose. Do not "
+    "use bullets, numbered lists, tables, JSON, or a sequence of separate excerpts. Keep any "
+    "necessary troubleshooting steps in short sentences within the paragraph. Mention the relevant "
+    "source file and whether its entry is confirmed or unreviewed, and quote only a brief phrase "
+    "when useful. If the documents do not cover the question, say the retiree did not cover it. "
+    "Never guess or add outside knowledge."
 )
+
+
+# ---------------------------------------------------------------------------
+# Patched 2026-11-17 — items 1-4 and 6 (see CHANGES.md in the patched folder)
+#
+# PHI scrub (item 1) is a TRIPWIRE, not a guarantee. Regexes catch SSNs,
+# phones, emails, MRN-style numbers and full dates. They CANNOT catch a
+# patient name volunteered in plain words ("Mrs Alvarez in room 4"), a
+# nickname, or a description that identifies someone. The human review gate
+# and the publish checkbox still apply. Never treat a clean scrub count as
+# proof that a note is safe to publish.
+# ---------------------------------------------------------------------------
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, ValidationError, field_validator
+
+ReviewStatus = Literal["pending", "confirmed", "rejected"]
+
+_MONTHS = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?"
+    r"|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?"
+    r"|Dec(?:ember)?)"
+)
+
+# (pattern, replacement, count label). Labelled-DOB and date patterns run
+# before the phone pattern so a date is never mistaken for a phone number.
+_SCRUB_PATTERNS = [
+    (re.compile(r"\b(?:DOB|Date of Birth|Birth Date)\s*:?\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b", re.IGNORECASE),
+     "[REDACTED DATE]", "dates"),
+    (re.compile(r"\b(?:DOB|Date of Birth|Birth Date)\s*:?\s*" + _MONTHS + r"\s+\d{1,2},?\s+\d{4}\b", re.IGNORECASE),
+     "[REDACTED DATE]", "dates"),
+    (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED SSN]", "SSNs"),
+    (re.compile(r"\b\d{3}\s\d{2}\s\d{4}\b"), "[REDACTED SSN]", "SSNs"),
+    (re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b"), "[REDACTED DATE]", "dates"),
+    (re.compile(r"\b\d{4}-\d{1,2}-\d{1,2}\b"), "[REDACTED DATE]", "dates"),
+    (re.compile(r"\b\d{1,2}-\d{1,2}-\d{2,4}\b"), "[REDACTED DATE]", "dates"),
+    (re.compile(r"\b" + _MONTHS + r"\s+\d{1,2},?\s+\d{4}\b", re.IGNORECASE), "[REDACTED DATE]", "dates"),
+    (re.compile(r"\b\d{1,2}\s+" + _MONTHS + r"\s+\d{4}\b", re.IGNORECASE), "[REDACTED DATE]", "dates"),
+    (re.compile(r"\bMRN\s*:?\s*#?\s*\d[\d-]*\b", re.IGNORECASE), "[REDACTED MRN]", "MRN numbers"),
+    (re.compile(r"\b(?:\+?1[-. ]?)?\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b"), "[REDACTED PHONE]", "phone numbers"),
+    (re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b"), "[REDACTED EMAIL]", "email addresses"),
+]
+
+
+def scrub_text_with_counts(text: str) -> tuple[str, dict]:
+    """Redact obvious identifiers. Returns (cleaned text, counts by kind).
+
+    Counts only include kinds that were actually found, e.g.
+    {"phone numbers": 2, "dates": 1}.
+    """
+    out = text or ""
+    counts: dict = {}
+    for pattern, replacement, label in _SCRUB_PATTERNS:
+        out, n = pattern.subn(replacement, out)
+        if n:
+            counts[label] = counts.get(label, 0) + n
+    return out, counts
+
+
+def scrub_text(text: str) -> str:
+    """Redact obvious identifiers. Call before call_model() and before publish()."""
+    return scrub_text_with_counts(text)[0]
+
+
+def merge_scrub_counts(total: dict, counts: dict | None) -> dict:
+    """Add `counts` into `total` in place and return it."""
+    for key, value in (counts or {}).items():
+        total[key] = total.get(key, 0) + value
+    return total
+
+
+def format_scrub_counts(counts: dict | None) -> str:
+    """Human-readable counts, e.g. "2 phone numbers, 1 date". Empty -> "none"."""
+    if not counts:
+        return "none"
+    order = ["SSNs", "phone numbers", "email addresses", "MRN numbers", "dates"]
+    parts = []
+    for label in order:
+        n = counts.get(label)
+        if n:
+            parts.append(f"{n} {label[:-1] if n == 1 and label.endswith('s') else label}")
+    for label, n in counts.items():
+        if label not in order and n:
+            parts.append(f"{n} {label[:-1] if n == 1 and label.endswith('s') else label}")
+    return ", ".join(parts) if parts else "none"
+
+
+# ---------------------------------------------------------------- Models (item 3)
+class Note(BaseModel):
+    """One captured note. STAR fields optional so pre-template notes validate."""
+
+    id: str = ""
+    topic: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    quote: str = ""
+    session: str = ""
+    review: ReviewStatus = "pending"
+    unverified: bool = False
+    # STAR incident fields, filled by the interviewer / post-session extraction.
+    situation: str = ""
+    task: str = ""
+    action: str = ""
+    result: str = ""
+    tried_first: str = ""
+    signal_for_junior: str = ""
+    who_else: str = ""
+
+    @field_validator("topic", "text", mode="before")
+    @classmethod
+    def _strip(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @property
+    def has_star(self) -> bool:
+        return bool(self.situation or self.task or self.action or self.result)
+
+
+class TopicFile(BaseModel):
+    """Frontmatter for one published topic file (matches templates/interview.md)."""
+
+    id: str = Field(min_length=1)
+    person: str = Field(min_length=1)
+    role: str = ""
+    tenure_months: Optional[int] = None
+    date: str = Field(default_factory=lambda: date.today().isoformat())
+    status: Literal["draft", "reviewed", "published"] = "published"
+    topics: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    source_transcript_ref: str = ""
+    reviewer: str = ""
+
+
+def validate_notes(raw_notes: list[dict]) -> list[Note]:
+    """Validate a notes list. Raises ValueError naming every bad index.
+
+    Publish/save callers must reject on this error — never publish partial data.
+    """
+    notes, errors = [], []
+    for i, raw in enumerate(raw_notes):
+        try:
+            notes.append(Note.model_validate(raw if isinstance(raw, dict) else {}))
+        except ValidationError as exc:
+            errors.append(f"note[{i}]: {exc.errors()[0]['msg']}")
+    if errors:
+        raise ValueError("Invalid notes, refusing to publish: " + "; ".join(errors))
+    return notes
+
+
+def _note_identity(note: dict) -> tuple:
+    """Best-effort stable key for a note row: (id) or (session, topic, text)."""
+    note_id = str(note.get("id") or "").strip()
+    if note_id:
+        return ("id", note_id)
+    return (
+        "row",
+        str(note.get("session") or ""),
+        normalize_topic_key(note.get("topic") or ""),
+        str(note.get("text") or "").strip()[:80],
+    )
+
+
+def merge_review_edits(original: list[dict], edited: list[dict]) -> list[dict]:
+    """Merge data-editor rows back into the stored notes without losing fields
+    the editor does not show (session, STAR fields, unverified, id).
+
+    Same row count: merge by position (the editor preserves order).
+    Different row count (rows added/deleted): match by identity, keep
+    unmatched originals out (deleted) and unmatched edited rows as new notes.
+    Only the review/text/quote columns are taken from the edited row; every
+    other stored field is preserved from the original.
+    """
+    original = [dict(n) for n in (original or [])]
+    edited = [dict(n) for n in (edited or []) if isinstance(n, dict)]
+    if len(edited) == len(original):
+        merged = []
+        for orig, edit in zip(original, edited):
+            row = dict(orig)
+            for key in ("review", "text", "quote"):
+                if key in edit:
+                    row[key] = edit[key]
+            # A genuinely new column the editor added (e.g. a new note field).
+            for key, value in edit.items():
+                if key not in row:
+                    row[key] = value
+            merged.append(row)
+        return merged
+    by_identity = {_note_identity(n): n for n in original}
+    merged, used = [], set()
+    for edit in edited:
+        key = _note_identity(edit)
+        orig = by_identity.get(key)
+        if orig is not None:
+            row = dict(orig)
+            for field in ("review", "text", "quote"):
+                if field in edit:
+                    row[field] = edit[field]
+            used.add(key)
+        else:
+            row = dict(edit)
+        merged.append(row)
+    return merged
+
+
+def update_note_reviews(notes: list[dict], indexes: list[int], review: str) -> list[dict]:
+    """Return a copy of notes with the selected indexes set to a review status."""
+    if review not in {"pending", "confirmed", "rejected"}:
+        raise ValueError("Unknown review status.")
+    updated = [dict(note) for note in (notes or [])]
+    for index in set(indexes):
+        if not isinstance(index, int) or index < 0 or index >= len(updated):
+            continue
+        updated[index]["review"] = review
+    return updated
+
+
+def delete_notes(notes: list[dict], indexes: list[int]) -> list[dict]:
+    """Return notes without the selected indexes."""
+    selected = {
+        index for index in indexes
+        if isinstance(index, int) and 0 <= index < len(notes or [])
+    }
+    return [
+        dict(note)
+        for index, note in enumerate(notes or [])
+        if index not in selected
+    ]
+
+
+# ---------------------------------------------------------------- Topics (item 4)
+def normalize_topic_key(label: str) -> str:
+    """'Denials' and 'denials' -> one key. Display label is kept separately."""
+    return re.sub(r"[^a-z0-9]+", "-", (label or "Other").strip().casefold()).strip("-") or "other"
+
+
+TOPIC_PLACEHOLDER_KEYS = {
+    "not-chosen-yet",
+    "topic-not-chosen-yet",
+    "choose-a-topic-to-discuss",
+    "unknown-topic",
+}
+
+
+def canonical_topic(profile: dict, label) -> str | None:
+    """Return the existing profile topic label whose normalized key matches
+    `label`, or the stripped label if there is no match (None if blank)."""
+    if not isinstance(label, str) or not label.strip():
+        return None
+    key = normalize_topic_key(label)
+    if key in TOPIC_PLACEHOLDER_KEYS:
+        return None
+    for existing in (profile.get("topics") or {}):
+        if normalize_topic_key(existing) == key:
+            return existing
+    return label.strip()
+
+
+def group_notes_by_topic(notes: list[Note]) -> dict[str, dict]:
+    """key -> {'label': first-seen display label, 'notes': [...]}."""
+    grouped: dict[str, dict] = {}
+    for note in notes:
+        key = normalize_topic_key(note.topic)
+        grouped.setdefault(key, {"label": note.topic.strip(), "notes": []})
+        grouped[key]["notes"].append(note)
+    return grouped
+
+
+# ---------------------------------------------------------------- Strict model JSON (item 3)
+def parse_turn_strict(text: str) -> dict:
+    """Parse the interviewer's model reply. Raises ValueError on malformed JSON
+    or a missing 'say' — the caller retries the turn instead of silently
+    accepting a fallback that drops notes (the old parse_json behaviour)."""
+    match = re.search(r"\{.*\}", text or "", re.DOTALL)
+    if not match:
+        raise ValueError("Model reply contained no JSON object; retry the turn.")
+    try:
+        turn = json.loads(match.group(0))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Model reply was not valid JSON ({exc}); retry the turn.") from exc
+    if not isinstance(turn, dict) or not str(turn.get("say") or "").strip():
+        raise ValueError("Model reply JSON has no usable 'say'; retry the turn.")
+    turn.setdefault("notes", [])
+    turn.setdefault("topic", None)
+    turn.setdefault("topic_status", None)
+    turn.setdefault("switch_to", None)
+    return turn
+
+
+def parse_coverage_strict(text: str) -> dict:
+    """Strict parser for the coverage-check reply ({"statuses": {...},
+    "gaps": [...]}). Deliberate correction to the Nov 10 short-list wording:
+    the coverage reply has no 'say', so parse_turn_strict() — which requires
+    one — must NOT be used here; it would fail on every coverage check.
+    Same contract otherwise: raise ValueError on malformed JSON or a missing
+    'statuses' object, so end_session() goes to the ready_to_end retry path."""
+    match = re.search(r"\{.*\}", text or "", re.DOTALL)
+    if not match:
+        raise ValueError("Coverage reply contained no JSON object; retry the check.")
+    try:
+        result = json.loads(match.group(0))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Coverage reply was not valid JSON ({exc}); retry the check.") from exc
+    if not isinstance(result, dict) or not isinstance(result.get("statuses"), dict):
+        raise ValueError("Coverage reply JSON has no 'statuses' object; retry the check.")
+    result.setdefault("gaps", [])
+    return result
+
+
+# ---------------------------------------------------------------- Rendering (item 2: one writer)
+def _yaml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, list):
+        inner = ", ".join(f'"{str(v)}"' for v in value)
+        return f"[{inner}]"
+    text = str(value).replace('"', "'")
+    return f'"{text}"'
+
+
+def _frontmatter(meta: TopicFile, extra: dict | None = None) -> str:
+    fields = {
+        "id": meta.id, "person": meta.person, "role": meta.role,
+        "tenure_months": meta.tenure_months, "date": meta.date,
+        "status": meta.status, "topics": meta.topics, "tags": meta.tags,
+        "source_transcript_ref": meta.source_transcript_ref,
+        "reviewer": meta.reviewer,
+    }
+    if extra:
+        fields.update(extra)
+    lines = ["---"]
+    lines += [f"{key}: {_yaml_value(value)}" for key, value in fields.items()]
+    lines.append("---")
+    return "\n".join(lines)
+
+
+def _note_lines(note: Note) -> list[str]:
+    status = "confirmed" if note.review == "confirmed" else "unreviewed"
+    lines = [f"- {scrub_text(note.text)}", f"  - Status: {status}"]
+    if note.session:
+        lines.append(f"  - Session: {note.session}")
+    if note.quote:
+        lines.append(f'  - Retiree\'s words: "{scrub_text(" ".join(note.quote.split()))}"')
+    if note.unverified:
+        lines.append("  - Unverified / anecdotal: treat as a lead, not a fact.")
+    return lines
+
+
+def _star_block(note: Note) -> list[str]:
+    heading = (note.situation or note.text or "Key situation")[:80]
+    lines = [f"### {scrub_text(heading)}"]
+    for label, value in [
+        ("Situation", note.situation), ("Task", note.task),
+        ("Action", note.action), ("Result", note.result),
+        ("Tried first — did not work", note.tried_first),
+        ("Signal for a junior", note.signal_for_junior),
+        ("Who else needs to know", note.who_else),
+    ]:
+        if value:
+            lines.append(f"- **{label}:** {scrub_text(value)}")
+    lines += _note_lines(note)
+    return lines
+
+
+def render_topic_file(profile: dict, topic_label: str, notes: list[Note]) -> str:
+    """The single writer publish() and export() both use. Sections exist only
+    when they have content, so Q&A can cite file + section."""
+    meta = TopicFile(
+        id=f"{normalize_topic_key(profile.get('name', 'person'))}-{normalize_topic_key(topic_label)}",
+        person=profile.get("name", ""),
+        role=profile.get("role", ""),
+        tenure_months=profile.get("months"),
+        status="published",
+        topics=[topic_label],
+        source_transcript_ref=profile.get("source_transcript_ref", ""),
+        reviewer=profile.get("reviewer", ""),
+    )
+    lines = [_frontmatter(meta), "", f"# {topic_label}", "",
+             f"Knowledge captured from {meta.person} ({meta.role}) in retirement interviews.", ""]
+    star_notes = [n for n in notes if n.has_star]
+    plain_notes = [n for n in notes if not n.has_star]
+    if star_notes:
+        lines.append("## Key situations")
+        lines.append("")
+        for note in star_notes:
+            lines += _star_block(note)
+            lines.append("")
+    if plain_notes:
+        lines.append("## Captured notes")
+        lines.append("")
+        for note in plain_notes:
+            lines += _note_lines(note)
+        lines.append("")
+    unverified = [n for n in notes if n.unverified]
+    if unverified:
+        lines.append("## Unverified / anecdotal")
+        lines.append("")
+        lines += [f"- {scrub_text(n.text)}" for n in unverified]
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_overview_file(profile: dict, topics_status: dict[str, str]) -> str:
+    meta = TopicFile(
+        id=f"{normalize_topic_key(profile.get('name', 'person'))}-overview",
+        person=profile.get("name", ""), role=profile.get("role", ""),
+        tenure_months=profile.get("months"), status="published",
+        topics=list(topics_status), source_transcript_ref=profile.get("source_transcript_ref", ""),
+        reviewer=profile.get("reviewer", ""),
+    )
+    lines = [_frontmatter(meta), "", f"# Knowledge base overview: {meta.person}", "",
+             f"Role: {meta.role}", "", "## Topic coverage", ""]
+    lines += [f"- {topic}: {status}" for topic, status in topics_status.items()]
+    if profile.get("last_gaps"):
+        lines += ["", "## Known gaps from the last coverage check", ""]
+        lines += [f"- {scrub_text(gap)}" for gap in profile["last_gaps"]]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_export_markdown(profile: dict, notes: list[Note]) -> str:
+    """Export = the same per-topic files publish() writes, joined in one doc."""
+    grouped = group_notes_by_topic(notes)
+    parts = [render_overview_file(profile, profile.get("topics", {}))]
+    parts += [render_topic_file(profile, g["label"], g["notes"]) for g in grouped.values()]
+    return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- Q&A logging (item 8)
+def log_qa_miss(question: str, knowledge_bases: list, warnings) -> None:
+    """Append one no-source question to DATA_DIR/qa_misses.jsonl. This is the
+    backlog for the next interview: questions juniors asked that no retiree
+    covered. Never raises — logging must not break the answer flow."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        record = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "question": question,
+            "knowledge_bases": [kb.get("name") for kb in (knowledge_bases or []) if isinstance(kb, dict)],
+            "warnings": list(warnings or []),
+        }
+        with (DATA_DIR / "qa_misses.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def log_qa_feedback(question: str, answer: str, sources_count: int) -> None:
+    """Append one 'this answer didn't help' report to DATA_DIR/qa_feedback.jsonl."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        record = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "question": question,
+            "answer_excerpt": (answer or "")[:500],
+            "sources": int(sources_count or 0),
+        }
+        with (DATA_DIR / "qa_feedback.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def _headers():
@@ -90,6 +579,16 @@ def check(response, what):
 
 
 def call_model(system, messages, max_tokens=1000):
+    # Patched item 1: defence-in-depth. run_turn() already scrubs the
+    # retiree's text before storing it; this catches anything else that
+    # reaches the model (coverage notes, system text). Scrubbing is a
+    # tripwire, not a guarantee — see the note above _SCRUB_PATTERNS.
+    system = scrub_text(system)
+    messages = [
+        {"role": m.get("role"),
+         "content": scrub_text(m.get("content")) if isinstance(m.get("content"), str) else m.get("content")}
+        for m in (messages or [])
+    ]
     payload = {
         "model": MODEL,
         "max_completion_tokens": max_tokens,
@@ -200,7 +699,7 @@ def ask_folder(folder_id, question, chat_history):
         "input": question,
         "chat_history": chat_history[-18:],
         "context": QUERY_CONTEXT,
-        "options": {"responseLLM": RESPONSE_LLM, "includeSources": True, "max_hits": 10},
+        "options": {"responseLLM": RESPONSE_LLM, "includeSources": True, "max_hits": 6},
     }
     response = check(request("POST", "/v1/completions", json=payload), "mission query")
     warnings = response.headers.get("x-matcha-warnings", "")
@@ -213,7 +712,26 @@ def ask_folder(folder_id, question, chat_history):
             if item.get("type") == "output_text":
                 texts.append(item.get("text", ""))
                 sources += item.get("sources") or []
-    return "\n".join(texts).strip(), sources, warnings
+    return "\n".join(texts).strip(), _filter_sources_by_score(sources), warnings
+
+
+def _source_score(source):
+    try:
+        return float(source.get("score"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _filter_sources_by_score(sources):
+    """Drop sources below MIN_SOURCE_SCORE, but only when scores look 0-1.
+    Matcha has returned scores on a 0-100 scale in the past; if the best
+    score is above 1.0, assume that scale and skip filtering rather than
+    dropping everything. Sources with no numeric score are kept."""
+    numeric = [s for s in (_source_score(src) for src in sources) if s is not None]
+    if not numeric or max(numeric) > 1.0:
+        return sources
+    return [src for src in sources
+            if _source_score(src) is None or _source_score(src) >= MIN_SOURCE_SCORE]
 
 
 def slug(value):
@@ -239,6 +757,9 @@ def save_json(path, obj):
 
 
 def parse_json(text):
+    """DEPRECATED: kept for backwards compatibility only. The main flow uses
+    parse_turn_strict() / parse_coverage_strict(), which raise on malformed
+    JSON instead of silently returning a fallback that drops notes."""
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if match:
         try:
@@ -277,6 +798,216 @@ def published_knowledge_bases():
     return bases
 
 
+def note_publication_signature(note):
+    content = json.dumps(
+        {
+            "topic": note.get("topic") or "Other",
+            "text": note.get("text", ""),
+            "quote": note.get("quote", ""),
+            "session": note.get("session", ""),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def pending_publication_articles():
+    articles = []
+    if not DATA_DIR.exists():
+        return articles
+
+    for person_dir in DATA_DIR.iterdir():
+        if not person_dir.is_dir():
+            continue
+        profile = load_json(person_dir / "profile.json", None)
+        if not isinstance(profile, dict):
+            continue
+        notes = load_json(person_dir / "notes.json", [])
+        if not isinstance(notes, list):
+            continue
+
+        publication = profile.get("publish")
+        published_signatures = (
+            publication.get("note_signatures", [])
+            if isinstance(publication, dict)
+            else []
+        )
+        if not isinstance(published_signatures, list):
+            published_signatures = []
+        published_counts = {}
+        for signature in published_signatures:
+            published_counts[signature] = published_counts.get(signature, 0) + 1
+
+        pending_by_topic = {}
+        for note in notes:
+            if not isinstance(note, dict) or note.get("review", "pending") == "rejected":
+                continue
+            signature = note_publication_signature(note)
+            if published_counts.get(signature, 0):
+                published_counts[signature] -= 1
+                continue
+            topic = note.get("topic") or "Other"
+            key = normalize_topic_key(topic)
+            pending_by_topic.setdefault(key, {"label": topic.strip(), "notes": []})
+            pending_by_topic[key]["notes"].append(note)
+
+        for group in pending_by_topic.values():
+            articles.append({
+                "profile_key": person_dir.name,
+                "name": profile.get("name") or person_dir.name,
+                "topic": group["label"],
+                "notes": group["notes"],
+            })
+
+    return articles
+
+
+def capture_statistics():
+    topics = {}
+    interviews = 0
+    people = 0
+    people_with_profiles = 0
+    interviewed_people = []
+    topics_by_person = []
+
+    def record_topic(person_topics, topic):
+        if isinstance(topic, str) and topic.strip():
+            label = topic.strip()
+            key = normalize_topic_key(label)
+            topics.setdefault(key, label)
+            person_topics.setdefault(key, label)
+
+    if not DATA_DIR.exists():
+        return {
+            "topics_discussed": 0,
+            "interviews_conducted": 0,
+            "people_interviewed": 0,
+            "people_not_interviewed": 0,
+            "interviewed_people": [],
+            "topics_by_person": [],
+            "notes_waiting_to_publish": 0,
+            "artifacts_published": 0,
+        }
+
+    artifacts_published = 0
+    for person_dir in DATA_DIR.iterdir():
+        if not person_dir.is_dir():
+            continue
+        profile = load_json(person_dir / "profile.json", None)
+        if not isinstance(profile, dict):
+            continue
+        people_with_profiles += 1
+        publication = profile.get("publish")
+        if isinstance(publication, dict):
+            published_topics = publication.get("published_topics")
+            if isinstance(published_topics, list):
+                artifacts_published += len({
+                    normalize_topic_key(topic)
+                    for topic in published_topics
+                    if isinstance(topic, str) and topic.strip()
+                })
+            else:
+                signatures = publication.get("note_signatures", [])
+                if isinstance(signatures, list):
+                    published_counts = {}
+                    for signature in signatures:
+                        published_counts[signature] = (
+                            published_counts.get(signature, 0) + 1
+                        )
+                    published_topics = set()
+                    notes = load_json(person_dir / "notes.json", [])
+                    if isinstance(notes, list):
+                        for note in notes:
+                            if not isinstance(note, dict):
+                                continue
+                            signature = note_publication_signature(note)
+                            if published_counts.get(signature, 0):
+                                published_counts[signature] -= 1
+                                published_topics.add(
+                                    normalize_topic_key(note.get("topic") or "Other")
+                                )
+                    artifacts_published += len(published_topics)
+        person_topics = {}
+
+        person_interviews = 0
+        sessions_dir = person_dir / "sessions"
+        sessions = []
+        if sessions_dir.exists():
+            sessions = [
+                session
+                for path in sessions_dir.glob("*.json")
+                if isinstance((session := load_json(path, None)), dict)
+            ]
+
+        for session in sessions:
+            history = session.get("history")
+            has_answer = isinstance(history, list) and any(
+                message.get("role") == "user"
+                and not message.get("hidden")
+                and isinstance(message.get("content"), str)
+                and message["content"].strip()
+                for message in history
+                if isinstance(message, dict)
+            )
+            session_notes = session.get("notes")
+            if not has_answer and not (isinstance(session_notes, list) and session_notes):
+                continue
+
+            person_interviews += 1
+            for topic in (
+                session.get("initial_topic"),
+                session.get("current_topic"),
+            ):
+                record_topic(person_topics, topic)
+            if isinstance(session_notes, list):
+                for note in session_notes:
+                    if isinstance(note, dict):
+                        record_topic(person_topics, note.get("topic"))
+
+        notes = load_json(person_dir / "notes.json", [])
+        if isinstance(notes, list):
+            for note in notes:
+                if isinstance(note, dict):
+                    record_topic(person_topics, note.get("topic"))
+
+        profile_topics = profile.get("topics")
+        if isinstance(profile_topics, dict):
+            for topic, status in profile_topics.items():
+                if (
+                    isinstance(topic, str)
+                    and topic.strip()
+                    and status in ("thin", "covered")
+                ):
+                    record_topic(person_topics, topic)
+
+        interviews += person_interviews
+        if person_interviews:
+            people += 1
+            interviewed_people.append(profile.get("name") or person_dir.name)
+        if person_topics:
+            topics_by_person.append({
+                "person": profile.get("name") or person_dir.name,
+                "topic_count": len(person_topics),
+            })
+
+    return {
+        "topics_discussed": len(topics),
+        "interviews_conducted": interviews,
+        "people_interviewed": people,
+        "people_not_interviewed": people_with_profiles - people,
+        "interviewed_people": sorted(interviewed_people, key=str.casefold),
+        "topics_by_person": sorted(
+            topics_by_person, key=lambda item: item["person"].casefold()
+        ),
+        "notes_waiting_to_publish": sum(
+            len(article["notes"]) for article in pending_publication_articles()
+        ),
+        "artifacts_published": artifacts_published,
+    }
+
+
 def save_profile():
     profile = st.session_state.profile
     save_json(rdir(profile["name"]) / "profile.json", profile)
@@ -303,16 +1034,113 @@ def persist_session():
     save_json(rdir(profile["name"]) / "sessions" / f"{session['id']}.json", session)
 
 
+def session_elapsed_seconds(session, now=None):
+    now = time.time() if now is None else now
+    active_seconds = session.get("active_seconds")
+    if active_seconds is None:
+        return max(0, now - session.get("started", now))
+    active_started_at = session.get("active_started_at")
+    if active_started_at is not None:
+        active_seconds += max(0, now - active_started_at)
+    return active_seconds
+
+
+def pause_session():
+    session = st.session_state.session
+    if session is None:
+        raise ValueError("There is no active interview to pause.")
+    session["active_seconds"] = session_elapsed_seconds(session)
+    session["active_started_at"] = None
+    session["resume_phase"] = session.get("phase", "interview")
+    session["phase"] = "paused"
+    session["paused_at"] = time.time()
+    persist_session()
+    st.session_state.session = None
+
+
+def resume_session(name, session_id):
+    session = load_json(rdir(name) / "sessions" / f"{session_id}.json", None)
+    if not isinstance(session, dict) or session.get("ended"):
+        raise ValueError("This saved interview is no longer available to resume.")
+    if not isinstance(session.get("history"), list):
+        raise ValueError("This saved interview has invalid history.")
+
+    now = time.time()
+    if session.get("active_seconds") is None:
+        session["active_seconds"] = max(0, now - session.get("started", now))
+    session["active_started_at"] = now
+    if session.get("phase") == "paused":
+        session["phase"] = session.pop("resume_phase", "interview")
+    session.pop("paused_at", None)
+    session.setdefault("notes", [])
+    session.setdefault("notes_saved_count", 0)
+    session.setdefault("current_topic", session.get("initial_topic"))
+    session.setdefault("initial_topic", session.get("current_topic"))
+
+    st.session_state.session = session
+    st.session_state.profile["current_topic"] = session.get("current_topic")
+    save_profile()
+    persist_session()
+
+
+def cancel_session():
+    session = st.session_state.session
+    profile = st.session_state.profile
+    if not isinstance(session, dict):
+        raise ValueError("There is no active interview to cancel.")
+
+    session_file = rdir(profile["name"]) / "sessions" / f"{session['id']}.json"
+    if session_file.exists():
+        session_file.unlink()
+
+    existing_topic_keys = {
+        normalize_topic_key(topic)
+        for topic in (session.get("existing_topics") or [])
+    }
+    candidate_topics = set(session.get("created_topics") or [])
+    if "existing_topics" in session:
+        for topic in (
+            session.get("initial_topic"),
+            session.get("current_topic"),
+        ):
+            if isinstance(topic, str) and topic.strip():
+                candidate_topics.add(topic)
+
+    used_note_keys = {
+        normalize_topic_key(note.get("topic") or "")
+        for note in all_notes(profile["name"])
+    }
+    for profile_topic in list(profile["topics"]):
+        if normalize_topic_key(profile_topic) in TOPIC_PLACEHOLDER_KEYS:
+            profile["topics"].pop(profile_topic, None)
+    for topic in candidate_topics:
+        topic_key = normalize_topic_key(topic)
+        if topic_key in TOPIC_PLACEHOLDER_KEYS:
+            continue
+        if topic_key in existing_topic_keys or topic_key in used_note_keys:
+            continue
+        for profile_topic in list(profile["topics"]):
+            if normalize_topic_key(profile_topic) == topic_key:
+                profile["topics"].pop(profile_topic, None)
+
+    profile["current_topic"] = None
+    st.session_state.session = None
+    save_profile()
+
+
 def start_session():
     profile = st.session_state.profile
     session_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
     st.session_state.session = {
         "id": session_id,
         "started": time.time(),
+        "active_seconds": 0,
+        "active_started_at": time.time(),
         "history": [],
         "notes": [],
         "current_topic": None,
         "initial_topic": None,
+        "existing_topics": list(profile.get("topics") or {}),
         "phase": "interview",
         "notes_saved_count": 0,
     }
@@ -321,13 +1149,27 @@ def start_session():
 
 def run_turn(user_text, hidden=False, turn_mode="interview"):
     session, profile = st.session_state.session, st.session_state.profile
+    # Patched item 1: scrub the retiree's text BEFORE it is stored, so raw
+    # PHI is never saved in the session JSON. The checkbox + human review
+    # still apply; regex scrub cannot catch a name volunteered in plain words.
+    user_text = scrub_text(user_text or "")
     session["history"].append({
         "role": "user", "content": user_text, "hidden": hidden, "ts": time.time(),
     })
     persist_session()
 
-    elapsed = (time.time() - session["started"]) / 60
+    elapsed = session_elapsed_seconds(session) / 60
     topic_map = "\n".join(f"- {topic}: {status}" for topic, status in profile["topics"].items())
+    recent_questions = "\n".join(
+        f"- {question[:300]}"
+        for question in [
+            message.get("say", "").strip()
+            for message in session["history"]
+            if message.get("role") == "assistant"
+            and isinstance(message.get("say"), str)
+            and message["say"].strip()
+        ][-12:]
+    ) or "- None yet."
     if turn_mode == "final_question":
         turn_instruction = (
             "Ask one final, open-ended question inviting any additional knowledge, "
@@ -351,6 +1193,7 @@ def run_turn(user_text, hidden=False, turn_mode="interview"):
         minutes=profile["minutes"],
         current_topic=session.get("current_topic") or "not chosen yet",
         elapsed=elapsed, turn_instruction=turn_instruction, topic_map=topic_map,
+        recent_questions=recent_questions,
     )
     api_messages = [
         {"role": message["role"], "content": message["content"]}
@@ -362,7 +1205,14 @@ def run_turn(user_text, hidden=False, turn_mode="interview"):
         session["history"].pop()
         persist_session()
         raise
-    turn = parse_json(raw)
+    try:
+        turn = parse_turn_strict(raw)
+    except ValueError:
+        # Malformed model JSON: drop the unanswered user turn so the caller
+        # can ask the retiree to resend, instead of saving a silent fallback.
+        session["history"].pop()
+        persist_session()
+        raise
     session["history"].append({
         "role": "assistant", "content": raw, "say": turn.get("say", ""), "ts": time.time(),
     })
@@ -374,15 +1224,19 @@ def run_turn(user_text, hidden=False, turn_mode="interview"):
     topic = (
         None
         if hidden and turn_mode == "interview" and not session.get("current_topic")
-        else model_topic or session.get("current_topic")
+        else canonical_topic(profile, model_topic) or session.get("current_topic")
     )
     if not topic and not hidden:
-        topic = user_text.strip().rstrip(".!?")[:80] or "General discussion"
+        topic = "General discussion"
     if topic:
         session["current_topic"] = topic
         if not session.get("initial_topic"):
             session["initial_topic"] = topic
-        profile["topics"].setdefault(topic, "untouched")
+        if topic not in profile["topics"]:
+            profile["topics"][topic] = "untouched"
+            session.setdefault("created_topics", [])
+            if topic not in session["created_topics"]:
+                session["created_topics"].append(topic)
     quote = "" if hidden else user_text[:800]
     if not hidden:
         for note in turn.get("notes") or []:
@@ -394,15 +1248,23 @@ def run_turn(user_text, hidden=False, turn_mode="interview"):
     if turn_mode == "final_question":
         session["phase"] = "final_answer"
     elif turn_mode == "final_answer":
-        session["phase"] = "ready_to_end"
+        session["phase"] = "confirm_end"
     elif turn.get("topic_status") in ("thin", "covered") and topic in profile["topics"]:
         if profile["topics"][topic] != "covered":
             profile["topics"][topic] = turn["topic_status"]
     switch_to = turn.get("switch_to")
     if turn_mode == "interview" and isinstance(switch_to, str) and switch_to.strip():
-        session["current_topic"] = switch_to.strip()
-        profile["topics"].setdefault(session["current_topic"], "untouched")
-        session["initial_topic"] = session.get("initial_topic") or session["current_topic"]
+        switched_topic = canonical_topic(profile, switch_to)
+        if switched_topic is not None:
+            session["current_topic"] = switched_topic
+    if session.get("current_topic"):
+        current_topic = session["current_topic"]
+        if current_topic not in profile["topics"]:
+            profile["topics"][current_topic] = "untouched"
+            session.setdefault("created_topics", [])
+            if current_topic not in session["created_topics"]:
+                session["created_topics"].append(current_topic)
+        session["initial_topic"] = session.get("initial_topic") or current_topic
     profile["current_topic"] = session.get("current_topic")
     save_profile()
     persist_session()
@@ -429,10 +1291,11 @@ def end_session():
         )}],
         max_tokens=1500,
     )
-    result = parse_json(raw)
+    result = parse_coverage_strict(raw)
     for topic, status in (result.get("statuses") or {}).items():
-        if topic in profile["topics"] and status in STATUS_ICON:
-            profile["topics"][topic] = status
+        canonical = canonical_topic(profile, topic)
+        if canonical and canonical in profile["topics"] and status in STATUS_ICON:
+            profile["topics"][canonical] = status
     profile["last_gaps"] = result.get("gaps", [])
     save_profile()
     session["ended"] = time.time()
@@ -440,59 +1303,36 @@ def end_session():
     st.session_state.session = None
 
 
-def topic_markdown(profile, topic, notes):
-    lines = [
-        f"# {topic}", "",
-        f"Knowledge captured from {profile['name']} ({profile['role']}) in retirement interviews.",
-        f"Published: {date.today().isoformat()}", "",
-        "Each entry is something the retiree said. Entries marked confirmed were "
-        "reviewed and approved by the retiree.", "",
-    ]
-    for note in notes:
-        status = "confirmed" if note.get("review") == "confirmed" else "unreviewed"
-        lines.append(f"- {s(note.get('text'))}")
-        lines.append(f"  - Status: {status}")
-        if s(note.get("session")):
-            lines.append(f"  - Session: {note['session']}")
-        if s(note.get("quote")):
-            quote = " ".join(note["quote"].split())
-            lines.append(f"  - Retiree's words: \"{quote}\"")
-    return "\n".join(lines) + "\n"
-
-
-def overview_markdown(profile):
-    lines = [
-        f"# Knowledge base overview: {profile['name']}", "",
-        f"Role: {profile['role']}",
-        f"Last published: {date.today().isoformat()}", "",
-        "## Topic coverage", "",
-    ]
-    lines += [f"- {topic}: {status}" for topic, status in profile["topics"].items()]
-    if profile.get("last_gaps"):
-        lines += ["", "## Known gaps from the last coverage check", ""]
-        lines += [f"- {gap}" for gap in profile["last_gaps"]]
-    lines += [
-        "", "Topics marked untouched or thin were not fully covered by the retiree. "
-        "Say so rather than guessing.",
-    ]
-    return "\n".join(lines) + "\n"
-
-
 def publish(profile, mission_id, include_pending):
+    """Publish validated notes via the single Markdown writer.
+
+    Refuses to publish on any validation error (ValueError from
+    validate_notes, surfaced in the UI). Scrub counts across all published
+    notes are recorded in profile["publish"]["scrub_counts"].
+    """
     allowed = {"confirmed"} | ({"pending"} if include_pending else set())
-    usable = [note for note in all_notes(profile["name"]) if note.get("review") in allowed]
-    by_topic = {}
+    raw_notes = [note for note in all_notes(profile["name"]) if note.get("review") in allowed]
+    usable = validate_notes(raw_notes)
+    grouped = group_notes_by_topic(usable)
+
+    # Scrub counts for the publish record (render_* also scrubs the text).
+    scrub_counts: dict = {}
     for note in usable:
-        by_topic.setdefault(note.get("topic") or "Other", []).append(note)
+        for field in ("text", "quote", "situation", "task", "action", "result",
+                      "tried_first", "signal_for_junior", "who_else"):
+            merge_scrub_counts(scrub_counts, scrub_text_with_counts(getattr(note, field, "") or "")[1])
+    for gap in profile.get("last_gaps") or []:
+        merge_scrub_counts(scrub_counts, scrub_text_with_counts(gap)[1])
 
     folder_name = f"Retiree - {profile['name']}"
     folder_id = ensure_folder(
         mission_id, folder_name, f"Knowledge-capture interviews with {profile['name']}")
     existing = {file["name"]: file for file in list_files(folder_id)}
-    files = [("00-overview.md", overview_markdown(profile))]
+    files = [("00-overview.md", render_overview_file(profile, profile.get("topics", {})))]
     files += [
-        (f"{slug(topic)}.md", topic_markdown(profile, topic, notes))
-        for topic, notes in by_topic.items()
+        (f"{normalize_topic_key(group['label'])}.md",
+         render_topic_file(profile, group["label"], group["notes"]))
+        for group in grouped.values()
     ]
     results = []
     for filename, content in files:
@@ -509,7 +1349,13 @@ def publish(profile, mission_id, include_pending):
         "mission_id": mission_id,
         "folder_id": folder_id,
         "published": datetime.now().isoformat(timespec="seconds"),
+        "scrub_counts": scrub_counts,
     }
+    if all(result["indexed"] and not result["warnings"] for result in results):
+        profile["publish"]["note_signatures"] = [
+            note_publication_signature(note.model_dump()) for note in usable
+        ]
+        profile["publish"]["published_topics"] = sorted(grouped)
     save_profile()
     return results
 
