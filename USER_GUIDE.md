@@ -9,17 +9,8 @@ the [technical guide](./TECHNICAL_GUIDE.md).
 
 ## Start the app
 
-From the project folder, run:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\run_legacy_keeper.ps1
-```
-
-The launcher restarts a recognized Legacy Keeper Streamlit process on port
-8501 before starting the app. It will not stop an unrecognized process; if
-another app is using that port, stop it manually or configure that app to use a
-different port. Streamlit prints a local URL, usually `http://localhost:8501`.
-Open it in your browser. Keep the terminal running while you use the app.
+The page will be run as a service on a machine and be accessed from a URL through
+the browser.
 
 After dismissing the welcome screen, the home page shows a chart of distinct
 topics discussed and interview sessions with at least one answer, alongside a
