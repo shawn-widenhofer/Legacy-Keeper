@@ -8,6 +8,17 @@ import pytest
 
 import legacy_keeper_common as lkc
 import find_answers
+from interview import capture_view_options
+
+
+def test_capture_view_options_require_admin_authentication():
+    assert capture_view_options(False) == ["Interview"]
+    assert capture_view_options(True) == [
+        "Interview",
+        "Review notes",
+        "Publish to Matcha",
+        "Export",
+    ]
 
 
 # ------------------------------------------------------------------ item 1: scrub
@@ -284,6 +295,57 @@ def test_session_elapsed_seconds_paused_time_excluded():
     assert lkc.session_elapsed_seconds(legacy, now=1100.0) == 100.0
 
 
+@pytest.mark.parametrize(
+    "product, expected_product_context",
+    [("Claims Portal", "Claims Portal"), (None, "not provided")],
+)
+def test_run_turn_uses_product_and_interview_context(
+    tmp_path, monkeypatch, product, expected_product_context
+):
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+    profile = {
+        "name": "Jane Doe",
+        "role": "Billing Lead",
+        "months": 6,
+        "minutes": 10,
+        "topics": {"Claims": "thin"},
+        "current_topic": "Claims",
+    }
+    if product is not None:
+        profile["product"] = product
+    session = {
+        "id": "session-context",
+        "started": 1000,
+        "active_seconds": 0,
+        "active_started_at": 1000,
+        "history": [{"role": "user", "content": "We handle appeals every Friday."}],
+        "notes": [],
+        "notes_saved_count": 0,
+        "current_topic": "Claims",
+    }
+    lkc.st.session_state.profile = profile
+    lkc.st.session_state.session = session
+    captured = {}
+
+    def fake_call_model(system, messages, max_tokens):
+        captured["system"] = system
+        captured["messages"] = messages
+        return '{"say":"What changed in the claims workflow?","topic":"Claims","notes":[]}'
+
+    monkeypatch.setattr(lkc, "call_model", fake_call_model)
+
+    lkc.run_turn("We changed the review process last year.")
+
+    assert "Jane Doe" in captured["system"]
+    assert "Billing Lead" in captured["system"]
+    assert expected_product_context in captured["system"]
+    assert "Use all relevant context" in captured["system"]
+    assert any(
+        "We handle appeals every Friday." in message["content"]
+        for message in captured["messages"]
+    )
+
+
 # ------------------------------------------------------------------ dashboard stats
 def test_capture_statistics_counts_published_artifacts(tmp_path, monkeypatch):
     person_dir = tmp_path / "jane-doe"
@@ -350,6 +412,72 @@ def test_capture_statistics_returns_zero_published_without_data(tmp_path, monkey
     monkeypatch.setattr(lkc, "DATA_DIR", tmp_path / "missing")
 
     assert lkc.capture_statistics()["artifacts_published"] == 0
+
+
+def test_delete_local_profile_removes_profile_notes_and_sessions(tmp_path, monkeypatch):
+    profile_dir = tmp_path / "jane-doe"
+    sessions_dir = profile_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (profile_dir / "profile.json").write_text(json.dumps({"name": "Jane Doe"}))
+    (profile_dir / "notes.json").write_text("[]")
+    (sessions_dir / "session-1.json").write_text("{}")
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+
+    lkc.delete_local_profile("jane-doe")
+
+    assert not profile_dir.exists()
+
+
+def test_delete_local_profile_rejects_path_traversal(tmp_path, monkeypatch):
+    outside_dir = tmp_path / "outside-profile"
+    outside_dir.mkdir()
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path / "interview_data")
+
+    with pytest.raises(ValueError, match="Invalid local profile key"):
+        lkc.delete_local_profile("../outside-profile")
+
+    assert outside_dir.is_dir()
+
+
+def test_interview_usage_report_shows_start_end_duration_and_counts(
+    tmp_path, monkeypatch
+):
+    profile_dir = tmp_path / "jane-doe"
+    sessions_dir = profile_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (profile_dir / "profile.json").write_text(json.dumps({"name": "Jane Doe"}))
+    (sessions_dir / "completed.json").write_text(json.dumps({
+        "id": "completed",
+        "started": 1_700_000_000,
+        "ended": 1_700_000_100,
+        "active_seconds": 75,
+        "notes": [{"text": "not included in report"}],
+    }))
+    (sessions_dir / "active.json").write_text(json.dumps({
+        "id": "active",
+        "started": 1_700_000_200,
+        "active_seconds": 60,
+        "active_started_at": 1_700_000_240,
+        "phase": "interview",
+        "notes": [{}, {}],
+    }))
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+
+    report = lkc.interview_usage_report(now=1_700_000_300)
+
+    assert [row["session_id"] for row in report] == ["active", "completed"]
+    assert report[0]["status"] == "In progress / saved"
+    assert report[0]["duration_minutes"] == 2.0
+    assert report[0]["notes_captured"] == 2
+    assert report[1]["person"] == "Jane Doe"
+    assert report[1]["started_at"]
+    assert report[1]["ended_at"]
+    assert report[1]["status"] == "Completed"
+    assert report[1]["duration_minutes"] == 1.2
+    assert set(report[1]) == {
+        "person", "session_id", "started_at", "ended_at", "status",
+        "duration_minutes", "notes_captured",
+    }
 
 
 # ------------------------------------------------------------------ item 6: score threshold

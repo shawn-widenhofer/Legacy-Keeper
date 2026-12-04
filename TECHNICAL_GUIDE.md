@@ -31,7 +31,8 @@ Legacy Keeper is a Python and Streamlit application. Its main components are:
 
 | File or folder | What it contains |
 | --- | --- |
-| `interviewer_matcha.py` | Streamlit entry point. Sets up the app, renders the welcome screen and home page, shows dashboard statistics, opens the publication queue, and routes users to capture or search. |
+| `interviewer_matcha.py` | Streamlit entry point. Sets up the app, renders the welcome screen and home page, shows dashboard statistics, opens the publication queue, and routes users to capture, search, or Admin. |
+| `admin.py` | Password-protected local profile administration, deletion UI, and interview usage report. |
 | `interview.py` | Interview workflow UI: profile creation and selection, starting and resuming sessions, pause/end controls, transcript display, reviewing notes, publishing to MatchaOS, and Markdown export. |
 | `legacy_keeper_common.py` | Shared application logic: environment-variable loading, MatchaOS HTTP requests, model prompts and chat completions, interview/session lifecycle, JSON persistence, topic coverage, dashboard counts, publication queue data, file upload/indexing, and dictation component registration. |
 | `find_answers.py` | Employee-facing search UI. Queries published knowledge bases, displays model responses and source passages, and handles query warnings or missing sources. |
@@ -66,9 +67,13 @@ python -m streamlit run .\interviewer_matcha.py
 ```
 
 The application currently stores profiles, interview sessions, and notes in
-JSON files. It does not have a database, user accounts, authentication, or
-per-user authorization. Anyone who can reach the app may be able to use its
-available functions and the configured API permissions.
+JSON files. It does not have application user accounts or per-user
+authorization. The Admin page has a separate password gate configured with
+`LEGACY_KEEPER_ADMIN_PASSWORD`. The authenticated session also reveals the
+review, publishing, export, and publication-queue options; these are hidden
+from unauthenticated sessions. This is a shared-password UI gate, not
+per-user authorization, and is not a replacement for organizational
+authentication, HTTPS, or network access controls.
 
 ## Configuration and model requests
 
@@ -82,9 +87,19 @@ The app loads these environment variables from `.env` using `python-dotenv`:
 | `MATCHAOS_MISSION_ID` | Optional default Mission selection. |
 | `MATCHAOS_RESPONSE_LLM` | Response model used for MatchaOS knowledge queries. |
 | `MATCHAOS_MIN_SOURCE_SCORE` | Minimum source score for Find Answers (default 0.30). Only applied when scores look 0–1; skipped on a 0–100 scale. |
+| `LEGACY_KEEPER_ADMIN_PASSWORD` | Password required to open the Admin page. Set a strong value in the private `.env` file or protected service environment; do not commit it. |
 
 Keep `.env` private and out of source control. `.env.example` contains only
 placeholders and defaults.
+
+The Admin page can permanently delete a selected local profile folder,
+including its profile, notes, and session JSON files. It does not delete content
+already published to Matcha or the Q&A logs at the root of `interview_data`.
+Back up the data before deletion. Its Usage report reads the local session JSON
+files and exports start/end timestamps, status, duration, and note counts. Times
+are rendered in the server's local timezone. The report excludes transcript
+content and operator identity; it is not a separate, tamper-resistant audit
+log, and deleting a profile removes its sessions from future reports.
 
 ### Interviewer persona and prompt construction
 
@@ -113,6 +128,9 @@ The prompt asks the model to:
 
 - Ground follow-up questions in the person's latest answer and explore
   reasoning, diagnostic signals, trade-offs, edge cases, recovery, and handoffs.
+- Use the profile's role and optional product/service context, along with
+  information from earlier answers, to make follow-ups personable and specific.
+  Product context must not be used to invent capabilities or responsibilities.
 - Vary the angle and wording instead of following a fixed sequence.
 - Avoid repeating or lightly rephrasing recent interviewer questions. The
   latest 12 assistant questions are explicitly listed in the system prompt;
@@ -141,7 +159,8 @@ interview_data/
       <session-id>.json
 ```
 
-- `profile.json` stores the person's name, role, retirement timing, session
+- `profile.json` stores the person's name, role, optional product/service,
+  retirement timing, session
   target, topic coverage, suggested follow-ups, and publication metadata.
 - `sessions/<session-id>.json` stores each interview's transcript, notes,
   current topic, phase, timing, and completion state.

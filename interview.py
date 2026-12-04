@@ -33,6 +33,37 @@ from legacy_keeper_common import (
 )
 
 
+def capture_view_options(admin_authenticated):
+    options = ["Interview"]
+    if admin_authenticated:
+        options.extend(["Review notes", "Publish to Matcha", "Export"])
+    return options
+
+
+def _render_cancel_interview():
+    with st.expander("Cancel interview"):
+        st.warning(
+            "This discards this interview and its unsaved session notes. "
+            "Notes already saved by a previous completed session are not removed."
+        )
+        cancel_confirmed = st.checkbox(
+            "I confirm that I want to discard this interview",
+            key="confirm_cancel_interview",
+        )
+        if st.button(
+            "Cancel and discard interview",
+            type="secondary",
+            disabled=not cancel_confirmed,
+        ):
+            try:
+                cancel_session()
+            except Exception as exc:
+                st.error(f"Could not cancel the interview: {exc}")
+            else:
+                st.success("Interview discarded.")
+                st.rerun()
+
+
 def render():
     active_session = st.session_state.session is not None
     with st.sidebar:
@@ -64,6 +95,12 @@ def render():
             profile0 = st.session_state.profile or {}
             name = st.text_input("Name", profile0.get("name", ""), disabled=active_session)
             role = st.text_input("Role", profile0.get("role", ""), disabled=active_session)
+            product = st.text_input(
+                "Product",
+                profile0.get("product", ""),
+                help="Optional product or service context for interview follow-ups.",
+                disabled=active_session,
+            )
             months = st.number_input(
                 "Months until retirement", 0, 60, profile0.get("months", 6),
                 disabled=active_session)
@@ -77,6 +114,7 @@ def render():
                     st.session_state.profile = {
                         "name": name.strip(),
                         "role": role.strip(),
+                        "product": product.strip(),
                         "months": int(months),
                         "minutes": int(minutes),
                         "topics": profile0.get("topics", {}),
@@ -111,19 +149,31 @@ def render():
                     else:
                         st.rerun()
 
-    st.title("Capture Knowledge")
+    if st.session_state.session is not None:
+        st.caption("Capture Knowledge")
+    else:
+        st.title("Capture Knowledge")
     profile = st.session_state.profile
     if not profile:
         st.info("Create a retiree profile in the sidebar to begin.")
         return
 
-    view = st.radio(
-        "View",
-        ["Interview", "Review notes", "Publish to Matcha", "Export"],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="capture_view",
+    view_options = capture_view_options(
+        st.session_state.get("admin_authenticated", False)
     )
+    if st.session_state.get("capture_view") not in view_options:
+        st.session_state.capture_view = "Interview"
+
+    if len(view_options) == 1:
+        view = view_options[0]
+    else:
+        view = st.radio(
+            "View",
+            view_options,
+            horizontal=True,
+            label_visibility="collapsed",
+            key="capture_view",
+        )
 
     if view == "Interview":
         session = st.session_state.session
@@ -198,31 +248,21 @@ def render():
         else:
             elapsed = session_elapsed_seconds(session) / 60
             topic = session.get("current_topic") or "Choose a topic to discuss"
+            st.markdown(f"**Interview with {profile['name']}**")
+            profile_context = [
+                value for value in (profile.get("role"), profile.get("product"))
+                if isinstance(value, str) and value.strip()
+            ]
+            if profile_context:
+                st.caption(" · ".join(profile_context))
             st.caption(
-                f"Topic: **{topic}** · "
-                f"{elapsed:.0f}/{profile['minutes']} min · "
-                f"{len(session['notes'])} notes this session"
+                f"Topic: {topic} · Elapsed: {elapsed:.0f} / "
+                f"{profile['minutes']} min · Notes captured: {len(session['notes'])}"
             )
-            with st.container(height=400, border=True):
-                for message in session["history"]:
-                    if message.get("hidden"):
-                        continue
-                    if message["role"] == "assistant":
-                        st.chat_message("assistant").write(
-                            message.get("say") or message["content"])
-                    else:
-                        st.chat_message("user").write(message["content"])
             has_visible_answer = any(
                 message.get("role") == "user" and not message.get("hidden")
                 for message in session["history"]
             )
-            if not has_visible_answer:
-                st.markdown(
-                    "**Using your voice to dictate answers is highly recommended. "
-                    "Select Dictate, speak your response, then select Send. You can also type. "
-                    "Dictation uses your browser's speech service, which may process audio; "
-                    "do not dictate sensitive information.**"
-                )
             phase = session.get("phase", "interview")
             if phase == "ready_to_end":
                 error = session.get("coverage_error")
@@ -284,7 +324,8 @@ def render():
                         else:
                             st.rerun()
             elif phase == "interview":
-                end_col, pause_col = st.columns(2)
+                action_cols = st.columns(3 if not has_visible_answer else 2)
+                end_col, pause_col = action_cols[:2]
                 with end_col:
                     if st.button("■ End now", type="primary"):
                         try:
@@ -306,60 +347,53 @@ def render():
                             st.error(f"Could not pause interview: {exc}")
                         else:
                             st.rerun()
-            if not has_visible_answer:
-                with st.expander("Cancel interview"):
-                    st.warning(
-                        "This discards this interview and its unsaved session notes. "
-                        "Notes already saved by a previous completed session are not removed."
-                    )
-                    cancel_confirmed = st.checkbox(
-                        "I confirm that I want to discard this interview",
-                        key="confirm_cancel_interview",
-                    )
-                    if st.button(
-                        "Cancel and discard interview",
-                        type="secondary",
-                        disabled=not cancel_confirmed,
-                    ):
-                        try:
-                            cancel_session()
-                        except Exception as exc:
-                            st.error(f"Could not cancel the interview: {exc}")
-                        else:
-                            st.success("Interview discarded.")
-                            st.rerun()
-            if phase in ("interview", "final_answer"):
-                answer_event = dictation_input(
-                    "Your answer",
-                    "Share your answer or any additional documentation...",
-                    key=(
-                        "interview_answer_input-"
-                        + str(st.session_state.get("last_interview_submission") or "initial")
-                    ),
-                )
-                if (
-                    isinstance(answer_event, dict)
-                    and answer_event.get("text", "").strip()
-                    and answer_event.get("submit_id")
-                    != st.session_state.get("last_interview_submission")
-                ):
-                    prompt = answer_event["text"].strip()
-                    st.chat_message("user").write(prompt)
-                    st.session_state.last_interview_submission = answer_event["submit_id"]
-                    try:
-                        with st.spinner("Processing your answer and preparing the next question..."):
-                            run_turn(
-                                prompt,
-                                turn_mode=(
-                                    "final_answer"
-                                    if phase == "final_answer"
-                                    else "interview"
-                                ),
-                            )
-                    except Exception as exc:
-                        st.error(f"Model call failed, please resend your answer: {exc}")
-                    else:
-                        st.rerun()
+                if not has_visible_answer:
+                    with action_cols[2]:
+                        _render_cancel_interview()
+
+            if not has_visible_answer and phase != "interview":
+                _render_cancel_interview()
+            answer_event = dictation_input(
+                "Your answer",
+                "Type a response, or dictate with the microphone button...",
+                key=(
+                    "interview_answer_input-"
+                    + str(st.session_state.get("last_interview_submission") or "initial")
+                ),
+                messages=[
+                    {
+                        "role": message["role"],
+                        "text": message.get("say") or message.get("content", ""),
+                    }
+                    for message in session["history"]
+                    if not message.get("hidden")
+                ],
+                person_name=profile["name"],
+                input_enabled=phase in ("interview", "final_answer"),
+            )
+            if (
+                phase in ("interview", "final_answer")
+                and isinstance(answer_event, dict)
+                and answer_event.get("text", "").strip()
+                and answer_event.get("submit_id")
+                != st.session_state.get("last_interview_submission")
+            ):
+                prompt = answer_event["text"].strip()
+                st.session_state.last_interview_submission = answer_event["submit_id"]
+                try:
+                    with st.spinner("Processing your answer and preparing the next question..."):
+                        run_turn(
+                            prompt,
+                            turn_mode=(
+                                "final_answer"
+                                if phase == "final_answer"
+                                else "interview"
+                            ),
+                        )
+                except Exception as exc:
+                    st.error(f"Model call failed, please resend your answer: {exc}")
+                else:
+                    st.rerun()
 
     elif view == "Review notes":
         st.write(

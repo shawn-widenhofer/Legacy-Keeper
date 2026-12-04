@@ -5,101 +5,380 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <style>
       :root {
-        color-scheme: dark;
-        font-family: sans-serif;
-        font-size: 0.95rem;
-        color: #ffffff;
-        background: #383392;
+        color-scheme: light;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: #1d2e3c;
+        background: transparent;
+        font-size: 15px;
       }
 
       * {
         box-sizing: border-box;
       }
 
+      html,
       body {
+        width: 100%;
+        height: 100%;
         margin: 0;
-        background: #383392;
+        overflow: hidden;
       }
 
-      label {
-        display: block;
-        margin: 0 0 0.4rem;
-        font-size: 0.9rem;
-        font-weight: 600;
+      body {
+        padding: 2px;
       }
 
+      button,
       textarea {
+        font: inherit;
+      }
+
+      #chat-shell {
+        width: 100%;
+        height: 500px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        border: 1px solid #cbd7e1;
+        border-radius: 20px;
+        background: #e8eef4;
+        box-shadow: 0 12px 32px rgba(36, 63, 84, 0.09);
+      }
+
+      .chat-header {
+        min-height: 58px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 1.15rem;
+        border-bottom: 1px solid #d1dce6;
+        background: #e8eef4;
+      }
+
+      .chat-title {
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        font-size: 0.94rem;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+
+      .status-dot {
+        width: 0.55rem;
+        height: 0.55rem;
+        border-radius: 50%;
+        background: #4b83a6;
+        box-shadow: 0 0 0 4px #dce8f1;
+      }
+
+      .chat-caption {
+        color: #617486;
+        font-size: 0.78rem;
+      }
+
+      #conversation {
+        min-height: 0;
+        flex: 1;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 1.25rem clamp(0.9rem, 4vw, 2rem);
+        background: #dfe8f0;
+        scroll-behavior: smooth;
+      }
+
+      #conversation::-webkit-scrollbar {
+        width: 9px;
+      }
+
+      #conversation::-webkit-scrollbar-thumb {
+        border: 2px solid #dfe8f0;
+        border-radius: 10px;
+        background: #aebfcd;
+      }
+
+      .message {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.7rem;
+        margin: 0 0 1.1rem;
+      }
+
+      .message.user {
+        justify-content: flex-end;
+      }
+
+      .avatar {
+        width: 2rem;
+        height: 2rem;
+        flex: 0 0 2rem;
+        display: grid;
+        place-items: center;
+        border: 1px solid #c8d6e1;
+        border-radius: 50%;
+        background: #e8eef4;
+        color: #3b6f93;
+        font-size: 0.68rem;
+        font-weight: 750;
+      }
+
+      .message.user .avatar {
+        order: 2;
+        border-color: #c3d6e5;
+        background: #dbe7f0;
+        color: #2f5874;
+      }
+
+      .message-content {
+        min-width: 0;
+        max-width: min(82%, 720px);
+      }
+
+      .message.user .message-content {
+        text-align: right;
+      }
+
+      .sender {
+        margin: 0 0 0.28rem 0.2rem;
+        color: #62778a;
+        font-size: 0.73rem;
+        font-weight: 650;
+      }
+
+      .message.user .sender {
+        margin-right: 0.2rem;
+      }
+
+      .bubble {
+        padding: 0.78rem 0.95rem;
+        border: 1px solid #ccd8e2;
+        border-radius: 4px 16px 16px 16px;
+        background: #eef3f7;
+        color: #263b4b;
+        line-height: 1.58;
+        text-align: left;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .message.user .bubble {
+        border-color: #bfd5e6;
+        border-radius: 16px 4px 16px 16px;
+        background: #d5e4ef;
+      }
+
+      .composer {
+        flex: 0 0 auto;
+        padding: 0.85rem 1rem 0.75rem;
+        border-top: 1px solid #cbd7e1;
+        background: #e7eef4;
+      }
+
+      #input-area[hidden],
+      #read-only-notice[hidden] {
+        display: none !important;
+      }
+
+      #read-only-notice {
+        min-height: 4.5rem;
+        display: flex;
+        align-items: center;
+        padding: 0.8rem 1rem;
+        border: 1px solid #cbd7e1;
+        border-radius: 13px;
+        background: #e2eaf1;
+        color: #5c7082;
+        line-height: 1.5;
+      }
+
+      #label {
+        display: block;
+        margin: 0 0 0.4rem 0.15rem;
+        color: #405a6d;
+        font-size: 0.78rem;
+        font-weight: 700;
+      }
+
+      #message {
         display: block;
         width: 100%;
-        min-height: 4.5rem;
-        resize: vertical;
-        padding: 0.75rem;
-        border: 1px solid #707cf1;
-        border-radius: 0.5rem;
-        background: #241e6a;
-        color: #ffffff;
-        font: inherit;
+        min-height: 3.15rem;
+        max-height: 8rem;
+        resize: none;
+        overflow-y: auto;
+        padding: 0.78rem 0.9rem;
+        border: 1px solid #c4d2de;
+        border-radius: 13px;
+        background: #f0f4f8;
+        color: #1d2e3c;
         line-height: 1.45;
+        outline: none;
       }
 
-      textarea::placeholder {
-        color: #d7d5ff;
-        opacity: 0.8;
+      #message::placeholder {
+        color: #74879a;
       }
 
-      textarea:focus-visible,
-      button:focus-visible {
-        outline: 2px solid #00bbba;
-        outline-offset: 2px;
+      #message:focus-visible {
+        border-color: #4c83a5;
+        box-shadow: 0 0 0 3px rgba(59, 111, 147, 0.16);
+      }
+
+      .composer-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-top: 0.55rem;
+      }
+
+      .privacy-note,
+      #status {
+        color: #62778a;
+        font-size: 0.72rem;
+        line-height: 1.35;
       }
 
       .actions {
         display: flex;
+        flex: 0 0 auto;
         align-items: center;
-        gap: 0.6rem;
-        margin-top: 0.55rem;
+        gap: 0.5rem;
       }
 
-      button {
-        min-height: 2.5rem;
-        padding: 0.45rem 0.8rem;
-        border: 1px solid #00bbba;
-        border-radius: 0.45rem;
-        background: #00bbba;
-        color: #151744;
-        font: inherit;
+      .actions button {
+        min-height: 2.45rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        padding: 0.48rem 0.85rem;
+        border: 1px solid #c4d2de;
+        border-radius: 11px;
+        background: #e8eef4;
+        color: #35556e;
         font-weight: 650;
         cursor: pointer;
+        transition: background 120ms ease, transform 120ms ease;
       }
 
-      button.secondary {
-        background: #241e6a;
+      #submit {
+        border-color: #3b6f93;
+        background: #3b6f93;
         color: #ffffff;
       }
 
-      button:disabled {
+      .actions button:hover:not(:disabled) {
+        transform: translateY(-1px);
+        background: #dce7ef;
+      }
+
+      #submit:hover:not(:disabled) {
+        background: #2f5a79;
+      }
+
+      .actions button:focus-visible {
+        outline: 3px solid rgba(59, 111, 147, 0.25);
+        outline-offset: 2px;
+      }
+
+      .actions button:disabled {
         cursor: not-allowed;
-        opacity: 0.55;
+        opacity: 0.48;
       }
 
       #status {
-        flex: 1;
-        color: #ffffff;
-        font-size: 0.82rem;
+        min-height: 1rem;
+        margin-top: 0.3rem;
+      }
+
+      @media (max-width: 640px) {
+        #chat-shell {
+          height: 460px;
+          border-radius: 15px;
+        }
+
+        .chat-header {
+          min-height: 51px;
+          padding: 0 0.8rem;
+        }
+
+        .message-content {
+          max-width: 88%;
+        }
+
+        .composer {
+          padding: 0.7rem;
+        }
+
+        .composer-footer {
+          align-items: flex-end;
+        }
+
+        .privacy-note {
+          max-width: 45%;
+        }
+
+        .actions {
+          gap: 0.35rem;
+        }
+
+        .actions button {
+          padding: 0.45rem 0.6rem;
+        }
+      }
+
+      @media (max-height: 700px) {
+        #chat-shell {
+          height: 400px;
+        }
       }
     </style>
   </head>
   <body>
-    <label id="label" for="message"></label>
-    <textarea id="message"></textarea>
-    <div class="actions">
-      <button id="dictate" class="secondary" type="button" aria-label="Start dictation">
-        🎙 Dictate
-      </button>
-      <button id="submit" type="button">Send</button>
-      <span id="status" role="status" aria-live="polite"></span>
-    </div>
+    <section id="chat-shell" aria-label="Interview conversation">
+      <header class="chat-header">
+        <div class="chat-title">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>Conversation</span>
+        </div>
+        <div class="chat-caption">Your knowledge, captured as it unfolds</div>
+      </header>
+      <div id="conversation" role="log" aria-live="polite"></div>
+      <div class="composer">
+        <div id="input-area">
+          <label id="label" for="message">Your answer</label>
+          <textarea
+            id="message"
+            rows="1"
+            aria-describedby="input-hint status"
+          ></textarea>
+          <div class="composer-footer">
+            <span id="input-hint" class="privacy-note">
+              Enter to send · Shift+Enter for a new line. Avoid sensitive details;
+              browser dictation may process audio.
+            </span>
+            <div class="actions">
+              <button id="dictate" type="button" aria-label="Start dictation">
+                <span aria-hidden="true">🎙</span><span>Dictate</span>
+              </button>
+              <button id="submit" type="button">
+                <span>Send</span><span aria-hidden="true">↗</span>
+              </button>
+            </div>
+          </div>
+          <div id="status" role="status" aria-live="polite"></div>
+        </div>
+        <div id="read-only-notice" hidden>
+          Review the conversation above and use the controls to continue.
+        </div>
+      </div>
+    </section>
     <script>
+      const shell = document.getElementById("chat-shell");
+      const conversation = document.getElementById("conversation");
+      const inputArea = document.getElementById("input-area");
+      const readOnlyNotice = document.getElementById("read-only-notice");
       const textarea = document.getElementById("message");
       const label = document.getElementById("label");
       const dictateButton = document.getElementById("dictate");
@@ -107,7 +386,6 @@
       const status = document.getElementById("status");
       let recognition = null;
       let interimText = "";
-      let submitId = "";
       let pendingSubmit = false;
 
       function sendMessage(type, extra = {}) {
@@ -119,11 +397,58 @@
 
       function setReady() {
         sendMessage("streamlit:componentReady", { apiVersion: 1 });
-        sendMessage("streamlit:setFrameHeight", { height: document.body.scrollHeight });
+        sendMessage("streamlit:setFrameHeight", {
+          height: Math.ceil(shell.getBoundingClientRect().height + 4),
+        });
       }
 
       function updateControls() {
         submitButton.disabled = pendingSubmit || !textarea.value.trim();
+        textarea.style.height = "auto";
+        textarea.style.height = `${Math.min(textarea.scrollHeight, 128)}px`;
+      }
+
+      function initials(name) {
+        return String(name || "You")
+          .trim()
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((part) => part.charAt(0))
+          .join("")
+          .toUpperCase();
+      }
+
+      function renderMessages(messages, personName) {
+        conversation.replaceChildren();
+        for (const item of messages) {
+          const role = item.role === "user" ? "user" : "assistant";
+          const content = String(item.text || "");
+          if (!content.trim()) continue;
+
+          const row = document.createElement("article");
+          row.className = `message ${role}`;
+          const avatar = document.createElement("div");
+          avatar.className = "avatar";
+          avatar.setAttribute("aria-hidden", "true");
+          avatar.textContent = role === "assistant" ? "LK" : initials(personName);
+
+          const body = document.createElement("div");
+          body.className = "message-content";
+          const sender = document.createElement("div");
+          sender.className = "sender";
+          sender.textContent =
+            role === "assistant" ? "Legacy Keeper" : personName || "You";
+          const bubble = document.createElement("div");
+          bubble.className = "bubble";
+          bubble.textContent = content;
+
+          body.append(sender, bubble);
+          row.append(avatar, body);
+          conversation.append(row);
+        }
+        requestAnimationFrame(() => {
+          conversation.scrollTop = conversation.scrollHeight;
+        });
       }
 
       function submitMessage() {
@@ -131,9 +456,9 @@
         if (!text || pendingSubmit) return;
         pendingSubmit = true;
         textarea.readOnly = true;
-        status.textContent = "Sending…";
+        status.textContent = "Sending your answer…";
         updateControls();
-        submitId =
+        const submitId =
           typeof crypto.randomUUID === "function"
             ? crypto.randomUUID()
             : `${Date.now()}-${Math.random()}`;
@@ -163,8 +488,7 @@
         recognition.interimResults = true;
         recognition.lang = navigator.language || "en-US";
         interimText = "";
-        dictateButton.textContent = "■ Stop dictation";
-        dictateButton.setAttribute("aria-label", "Stop dictation");
+        dictateButton.querySelector("span:last-child").textContent = "Stop";
         status.textContent = "Listening…";
 
         recognition.onresult = (event) => {
@@ -201,8 +525,7 @@
 
         recognition.onend = () => {
           recognition = null;
-          dictateButton.textContent = "🎙 Dictate";
-          dictateButton.setAttribute("aria-label", "Start dictation");
+          dictateButton.querySelector("span:last-child").textContent = "Dictate";
           updateControls();
           if (interimText) {
             status.textContent = "Dictation stopped. Try again or type.";
@@ -215,24 +538,37 @@
           recognition.start();
         } catch (error) {
           recognition = null;
-          dictateButton.textContent = "🎙 Dictate";
-          dictateButton.setAttribute("aria-label", "Start dictation");
+          dictateButton.querySelector("span:last-child").textContent = "Dictate";
           status.textContent = "Could not start dictation. Check microphone access.";
         }
       }
 
       dictateButton.addEventListener("click", startDictation);
-      textarea.addEventListener("input", updateControls);
+      submitButton.addEventListener("click", submitMessage);
       textarea.addEventListener("input", () => {
         status.textContent = "";
+        updateControls();
       });
-      submitButton.addEventListener("click", submitMessage);
+      textarea.addEventListener("keydown", (event) => {
+        if (
+          event.key === "Enter" &&
+          !event.shiftKey &&
+          !event.isComposing
+        ) {
+          event.preventDefault();
+          submitMessage();
+        }
+      });
 
       window.addEventListener("message", (event) => {
         if (event.data?.type !== "streamlit:render") return;
         const args = event.data.args || {};
-        label.textContent = args.label || "Message";
+        label.textContent = args.label || "Your answer";
         textarea.placeholder = args.placeholder || "";
+        const inputEnabled = args.input_enabled !== false;
+        inputArea.hidden = !inputEnabled;
+        readOnlyNotice.hidden = inputEnabled;
+        renderMessages(args.messages || [], args.person_name || "You");
         pendingSubmit = false;
         textarea.readOnly = false;
         status.textContent = "";

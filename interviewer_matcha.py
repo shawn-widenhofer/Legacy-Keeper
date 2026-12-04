@@ -3,6 +3,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from admin import render as render_admin
 from find_answers import render as render_find_answers
 from interview import render as render_interview
 from legacy_keeper_common import (
@@ -31,42 +32,103 @@ st.markdown(
     """
     <style>
     html {
-      font-size: 95%;
+      font-size: 100%;
+    }
+    [data-testid="stAppViewContainer"] {
+      background:
+        radial-gradient(ellipse at 12% 0%, rgba(197, 214, 231, 0.62), transparent 42%),
+        linear-gradient(145deg, #e8eef4 0%, #dce6ef 54%, #e9eff5 100%);
+      background-attachment: fixed;
+    }
+    [data-testid="stHeader"] {
+      background: rgba(231, 237, 243, 0.94);
+      border-bottom: 1px solid #ccd8e2;
+    }
+    [data-testid="stSidebar"] {
+      background: #e2eaf2;
+      border-right: 1px solid #cbd7e1;
+    }
+    section.main > div.block-container {
+      max-width: 1280px;
+      padding-top: 2rem;
+      padding-bottom: 4rem;
+    }
+    h1, h2, h3 {
+      color: #1c3447;
+      letter-spacing: -0.025em;
+    }
+    [data-testid="stVerticalBlockBorderWrapper"] {
+      border-radius: 1rem;
+      border-color: #cbd7e1;
+      background-color: rgba(235, 240, 245, 0.78);
+      box-shadow: 0 8px 24px rgba(36, 63, 84, 0.07);
+    }
+    [data-testid="stButton"] button,
+    [data-testid="stDownloadButton"] button {
+      min-height: 2.7rem;
+      border-radius: 0.8rem;
+      font-weight: 600;
+      transition: transform 120ms ease, box-shadow 120ms ease;
+    }
+    [data-testid="stButton"] button:hover,
+    [data-testid="stDownloadButton"] button:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 5px 14px rgba(36, 63, 84, 0.14);
     }
     [data-testid="stDialog"] [data-testid="stButton"] button {
-      background-color: #2e7d32;
-      border-color: #2e7d32;
+      background-color: #3b6f93;
+      border-color: #3b6f93;
       color: #ffffff;
     }
     [data-testid="stDialog"] [data-testid="stButton"] button:hover {
-      background-color: #256628;
-      border-color: #256628;
+      background-color: #2f5a79;
+      border-color: #2f5a79;
       color: #ffffff;
     }
     .st-key-help-user-guide button,
     .st-key-help-technical-guide button {
-      background-color: #383392;
-      border-color: #383392;
-      color: #ffffff;
+      background-color: #e5ecf3;
+      border-color: #c5d2de;
+      color: #27455b;
     }
     .st-key-help-user-guide button:hover,
     .st-key-help-technical-guide button:hover {
-      background-color: #241e6a;
-      border-color: #241e6a;
-      color: #ffffff;
+      background-color: #d8e4ee;
+      border-color: #9eb4c6;
+      color: #1c3447;
+    }
+    .st-key-sidebar-admin {
+      position: fixed;
+      top: 0.5rem;
+      left: 3.25rem;
+      z-index: 1000001;
+      width: max-content;
+      opacity: 0;
+      transition: opacity 0.15s ease-in-out;
+    }
+    .st-key-sidebar-admin:hover,
+    .st-key-sidebar-admin:focus-within {
+      opacity: 1;
+    }
+    .st-key-sidebar-admin button {
+      background: #eaf0f5;
+      border: 1px solid #c4d2de;
+      border-radius: 999px;
+      color: #27455b;
+      box-shadow: 0 5px 18px rgba(36, 63, 84, 0.16);
     }
     .st-key-home-capture button,
     .st-key-home-find button,
     .st-key-start-open-topic-interview button {
-      background-color: #2e7d32;
-      border-color: #2e7d32;
+      background-color: #3b6f93;
+      border-color: #3b6f93;
       color: #ffffff;
     }
     .st-key-home-capture button:hover,
     .st-key-home-find button:hover,
     .st-key-start-open-topic-interview button:hover {
-      background-color: #256628;
-      border-color: #256628;
+      background-color: #2f5a79;
+      border-color: #2f5a79;
       color: #ffffff;
     }
     </style>
@@ -135,6 +197,10 @@ with st.sidebar:
             ):
                 guide_to_open = (label, filename)
 
+if st.button("Administration", key="sidebar-admin"):
+    st.session_state.app_area = "admin"
+    st.rerun()
+
 if guide_to_open:
     guide_title, guide_filename = guide_to_open
     guide_path = Path(__file__).resolve().parent / guide_filename
@@ -145,11 +211,19 @@ if guide_to_open:
         guide_text = re.sub(r"\[([^\]]+)\]\(\./[^)]+\.md\)", r"\1", guide_text)
         documentation_dialog(guide_title, guide_text)
 
+if st.session_state.app_area == "admin":
+    render_admin()
+    st.stop()
+
 if not API_KEY or API_KEY.startswith("${"):
     st.error("MATCHAOS_API_KEY is not configured in your .env file.")
     st.stop()
 
 if st.session_state.app_area == "publication_queue":
+    if not st.session_state.get("admin_authenticated", False):
+        st.session_state.app_area = "home"
+        st.rerun()
+
     with st.sidebar:
         if st.button("← Main menu"):
             st.session_state.app_area = "home"
@@ -199,49 +273,57 @@ if st.session_state.app_area == "home":
     home_image_path = (
         Path(__file__).resolve().parent / "assets" / "legacy_keeper_home.webp"
     )
-    left_space, image_col, right_space = st.columns([1, 1, 1])
-    with image_col:
-        st.image(load_image(home_image_path), use_container_width=True)
-    capture_col, search_col = st.columns(2)
-    with capture_col:
-        with st.container(border=True):
-            st.subheader("Share your experience")
+    with st.container(border=True):
+        intro_col, image_col = st.columns(
+            [1.2, 0.8], vertical_alignment="center", gap="large"
+        )
+        with intro_col:
+            st.caption("LEGACY KEEPER  ·  KNOWLEDGE TRANSFER")
+            st.subheader("Keep experience moving forward.")
             st.write(
-                "Capture and review knowledge through a guided retirement interview.")
-            if st.button(
-                "Capture Knowledge",
-                type="primary",
-                use_container_width=True,
-                key="home-capture",
-            ):
-                st.session_state.app_area = "capture"
-                st.rerun()
-    with search_col:
-        with st.container(border=True):
-            st.subheader("Find answers")
-            st.write(
-                "Search across published knowledge bases for practical answers and sources.")
-            if st.button(
-                "Find Answers",
-                type="primary",
-                use_container_width=True,
-                key="home-find",
-            ):
-                st.session_state.app_area = "find"
-                st.rerun()
+                "Capture the decisions, lessons, and practical details that help "
+                "the next person do the work with confidence."
+            )
+            capture_col, search_col = st.columns(2)
+            with capture_col:
+                if st.button(
+                    "Capture Knowledge",
+                    type="primary",
+                    use_container_width=True,
+                    key="home-capture",
+                ):
+                    st.session_state.app_area = "capture"
+                    st.rerun()
+            with search_col:
+                if st.button(
+                    "Find Answers",
+                    type="secondary",
+                    use_container_width=True,
+                    key="home-find",
+                ):
+                    st.session_state.app_area = "find"
+                    st.rerun()
+        with image_col:
+            st.image(load_image(home_image_path), use_container_width=True)
+
     statistics = capture_statistics()
-    heading_col, queue_col = st.columns([1, 1], vertical_alignment="center")
-    with heading_col:
+    if st.session_state.get("admin_authenticated", False):
+        heading_col, queue_col = st.columns(
+            [1, 1], vertical_alignment="center"
+        )
+        with heading_col:
+            st.markdown("**Knowledge capture at a glance**")
+        with queue_col:
+            if st.button(
+                f"📄 {statistics['notes_waiting_to_publish']} artifacts "
+                "waiting for publishing",
+                help="Open artifacts waiting for publishing",
+                use_container_width=True,
+            ):
+                st.session_state.app_area = "publication_queue"
+                st.rerun()
+    else:
         st.markdown("**Knowledge capture at a glance**")
-    with queue_col:
-        if st.button(
-            f"📄 {statistics['notes_waiting_to_publish']} artifacts "
-            "waiting for publishing",
-            help="Open artifacts waiting for publishing",
-            use_container_width=True,
-        ):
-            st.session_state.app_area = "publication_queue"
-            st.rerun()
     bar_col, pie_col = st.columns(2, gap="small")
     with bar_col:
         st.caption("Topics and interviews")
@@ -290,7 +372,7 @@ if st.session_state.app_area == "home":
                                 "Interviews conducted",
                                 "Topic artifacts published to Matcha",
                             ],
-                            "range": ["#00BBBA", "#FFB547", "#A99BFF"],
+                            "range": ["#00A6A6", "#F07832", "#4169E1"],
                         },
                         "legend": None,
                     },
@@ -317,13 +399,31 @@ if st.session_state.app_area == "home":
             st.vega_lite_chart(
                 {
                     "data": {"values": people_data},
-                    "mark": {"type": "arc", "outerRadius": 110},
+                    "mark": {
+                        "type": "arc",
+                        "outerRadius": 110,
+                        "stroke": "#E5ECF3",
+                        "strokeWidth": 2,
+                    },
                     "encoding": {
                         "theta": {"field": "Topics", "type": "quantitative"},
                         "color": {
                             "field": "Person",
                             "type": "nominal",
-                            "scale": {"scheme": "category20"},
+                            "scale": {
+                                "range": [
+                                    "#2563EB",
+                                    "#F97316",
+                                    "#16A34A",
+                                    "#EF4444",
+                                    "#EAB308",
+                                    "#06B6D4",
+                                    "#0F766E",
+                                    "#EA580C",
+                                    "#65A30D",
+                                    "#DB2777",
+                                ]
+                            },
                             "legend": {"title": "Person", "orient": "bottom"},
                         },
                         "tooltip": [

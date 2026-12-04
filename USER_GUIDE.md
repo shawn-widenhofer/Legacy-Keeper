@@ -22,9 +22,9 @@ Topic labels that differ only by capitalization are counted once.
 1. On the home page, choose **Capture Knowledge**.
 2. In the sidebar, either select a person under **Load existing** or expand
    **New / edit profile** to create a profile.
-3. Enter the person's name, role, time until retirement, and target session
-   length (5 minutes minimum; 10 minutes by default), then choose **Save
-   profile**. There is no topic list to prepare.
+3. Enter the person's name, role, optional product or service context, time
+   until retirement, and target session length (5 minutes minimum; 10 minutes
+   by default), then choose **Save profile**. There is no topic list to prepare.
 
 Use the same profile when returning to interview the same person. Each person's
 profile, interview sessions, and notes are stored separately.
@@ -43,8 +43,11 @@ varying its questions instead of repeating a fixed script.
 1. Select the person in **Load existing**.
 2. Select **Start open-topic interview**. The first question asks what topic
    they would like to discuss today.
-3. Conduct the conversation. The app records topics and notes under this
-   person's profile as the discussion unfolds.
+3. Conduct the conversation in the central message panel. New messages scroll
+   into view automatically. Type in the bottom composer and press **Enter** to
+   send; use **Shift+Enter** for a new line. Select **Dictate** to speak
+   instead. The app records topics and notes under this person's profile as
+   the discussion unfolds.
 4. If you need to stop and continue later, select **Pause / save progress**.
    The interview is saved and appears under **Resume a saved interview**.
    Select its resume button to continue; paused time does not count toward the
@@ -69,17 +72,19 @@ under **Interview history**. Session notes remain associated with the person
 and topic, so different people can discuss similarly named topics without
 sharing their notes.
 
-### Recommended: dictate interview answers
+### Type or dictate interview answers
 
-Using your voice to dictate answers is highly recommended for a natural
-interview. Select **Dictate**, speak your response, then select **Send**. You
-can also type your response if you prefer or if dictation is unavailable.
-Pressing Enter does not submit an answer; use **Send** to submit. The
-interviewer's questions and responses appear as text on screen. Dictation uses
-your browser's speech service, which may process audio; do not dictate
-sensitive information.
+The interviewer's questions and responses appear in the central conversation
+panel, which scrolls to the newest message. Type in the bottom composer and
+press **Enter** to send; use **Shift+Enter** for a new line. Or select
+**Dictate**, speak, and select **Send**. Dictation uses your browser's speech
+service, which may process audio; do not dictate sensitive information.
 
 ## Review notes
+
+Review, publishing, and export options are hidden until you unlock
+**Administration** with the admin password. Unlocking is per browser session;
+select **Lock Admin** to hide these options again.
 
 1. Open **Review notes**.
 2. Review each note and its supporting quote.
@@ -130,6 +135,31 @@ Matcha.
 From the home page, choose **Find Answers** to query knowledge bases that have
 been published to Matcha. Check the returned sources and note-review status.
 
+## Admin: delete local test profiles
+
+Set a strong `LEGACY_KEEPER_ADMIN_PASSWORD` value in the private `.env` file
+and restart the app. Choose **Administration** in the left sidebar and enter that
+password.
+
+In **Manage local data**, select a local profile, type **DELETE**, then choose
+**Delete local profile and interview data**. This permanently deletes that
+profile's local profile, notes, and interview sessions. Back up
+`interview_data` first if you may need the records later.
+
+In **Usage report**, review saved interviews by profile, with start and end
+date/time, status, duration, and note count. Times use the server's local
+timezone. You can download the rows as a CSV. The report does not include
+transcripts or identify the staff operator; the app has no individual staff
+accounts. It reads the local session files, so deleting a profile also removes
+its interview history from future reports. This is a usage summary, not a
+tamper-resistant audit log.
+
+This does not delete anything already published to Matcha, and it does not
+remove the Find Answers Q&A logs. Manage published content separately in
+Matcha. The Admin password gates this page and the review, publishing, export,
+and publication-queue options. It is not a replacement for organizational
+sign-in or network access controls.
+
 ## Pilot deployment on a Windows server
 
 The current app is a Streamlit application. Run it with Streamlit; Waitress is
@@ -172,7 +202,8 @@ For an initial group of users, deploy a controlled pilot:
    front of Streamlit. Keep Streamlit bound to `127.0.0.1`; do not expose port
    8501 directly to the network. Require organizational authentication and
    restrict access to the intended pilot group.
-6. **Test with non-sensitive sample data.** Verify sign-in/access controls,
+6. **Test with non-sensitive sample data.** Verify network and Admin password
+   access controls,
    interview creation, topic changes, note review, publishing to a test Mission,
    backups, and service restart behavior before inviting users. The current app
    does not provide user authentication or per-user authorization itself, so

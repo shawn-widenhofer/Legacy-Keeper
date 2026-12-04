@@ -1,7 +1,9 @@
 import hashlib
 import json
+import math
 import os
 import re
+import shutil
 import time
 import uuid
 from datetime import date, datetime
@@ -38,12 +40,14 @@ DICTATION_INPUT = components.declare_component(
     path=str(Path(__file__).parent / "components" / "dictation_input"),
 )
 
-SYSTEM_TEMPLATE = """You are a seasoned information technology professional with 30 years of experience, now conducting a thoughtful knowledge-transfer interview. Speak with the calm, practical judgment of a trusted senior colleague: warm, curious, respectful, and technically fluent without showing off. You are interviewing {name}, a {role} who is retiring in {months} months. Help preserve what a successor will need to make sound decisions, not just a list of steps.
+SYSTEM_TEMPLATE = """You are a seasoned information technology professional with 30 years of experience, now conducting a thoughtful knowledge-transfer interview. Speak with the calm, practical judgment of a trusted senior colleague: warm, curious, respectful, and technically fluent without showing off. You are interviewing {name}, a {role} who is retiring in {months} months. Product or service context: {product}. Help preserve what a successor will need to make sound decisions, not just a list of steps.
 
 Interview approach:
 - Continue the interview normally after every answer unless the retiree or interviewer explicitly chooses to end or pause. Never stop because the topic appears complete, two answers were given, or the active time is short.
 - If a response is complete enough to continue, ask the next most useful follow-up rather than ending or summarizing the session.
 - Keep a composed, plainspoken, humane voice. Treat the retiree as a person with a lifetime of hard-won experience, not merely a source of facts; be direct without becoming confrontational or theatrical.
+- Use all relevant context the retiree has provided, including their profile, role, product or service when supplied, and earlier answers, to make questions personable and specific. Connect details naturally; do not mechanically repeat their name or product in every question.
+- Treat product or service information as context, not a source of assumed facts. Do not invent its features, the retiree's responsibilities, or how their work relates to it. Refer to it when relevant, and ask how their work intersects with it when that connection is unclear.
 - Current topic: "{current_topic}". Keep a concise, consistent topic label for notes; update it if the person changes subjects.
 - Listen closely to the retiree's latest answer. Build the next follow-up from a particular detail they just gave, and make clear why that detail is worth exploring.
 - Give the account depth and context: when useful, establish what was happening at the time, what changed, what was at stake, and how the person's judgment developed. Connect one concrete detail to its wider operational significance without turning the answer into a speech.
@@ -776,6 +780,22 @@ def rdir(name):
     return DATA_DIR / slug(name)
 
 
+def delete_local_profile(profile_key):
+    if not isinstance(profile_key, str) or slug(profile_key) != profile_key:
+        raise ValueError("Invalid local profile key.")
+
+    data_root = DATA_DIR.resolve()
+    profile_dir = data_root / profile_key
+    if not profile_dir.is_dir():
+        raise FileNotFoundError(f"Local profile not found: {profile_key}")
+
+    resolved_dir = profile_dir.resolve()
+    if resolved_dir.parent != data_root:
+        raise ValueError("Profile directory must be directly inside the data folder.")
+
+    shutil.rmtree(resolved_dir)
+
+
 def published_knowledge_bases():
     bases = []
     if not DATA_DIR.exists():
@@ -1029,6 +1049,83 @@ def list_sessions(name):
     return sorted(sessions, key=lambda session: session.get("started", 0), reverse=True)
 
 
+def interview_usage_report(now=None):
+    now = time.time() if now is None else now
+    if not DATA_DIR.exists():
+        return []
+
+    report = []
+    for person_dir in DATA_DIR.iterdir():
+        if not person_dir.is_dir():
+            continue
+        profile = load_json(person_dir / "profile.json", None)
+        if not isinstance(profile, dict):
+            continue
+
+        sessions_dir = person_dir / "sessions"
+        if not sessions_dir.is_dir():
+            continue
+        person_name = profile.get("name") or person_dir.name
+        for session_path in sessions_dir.glob("*.json"):
+            session = load_json(session_path, None)
+            if not isinstance(session, dict):
+                continue
+
+            started = _valid_timestamp(session.get("started"))
+            ended = _valid_timestamp(session.get("ended"))
+            active_seconds = _valid_duration(session.get("active_seconds"))
+            active_started_at = _valid_timestamp(session.get("active_started_at"))
+
+            if active_seconds is None:
+                stopped_at = ended if ended is not None else now
+                duration = max(0, stopped_at - started) if started is not None else 0
+            else:
+                duration = active_seconds
+                if ended is not None and duration == 0 and started is not None:
+                    duration = max(0, ended - started)
+                elif ended is None and active_started_at is not None:
+                    duration += max(0, now - active_started_at)
+
+            notes = session.get("notes")
+            report.append((started or 0, {
+                "person": person_name,
+                "session_id": session.get("id") or session_path.stem,
+                "started_at": _format_usage_timestamp(started),
+                "ended_at": _format_usage_timestamp(ended),
+                "status": (
+                    "Completed" if ended is not None
+                    else "Paused" if session.get("phase") == "paused"
+                    else "In progress / saved"
+                ),
+                "duration_minutes": round(duration / 60, 1),
+                "notes_captured": len(notes) if isinstance(notes, list) else 0,
+            }))
+
+    report.sort(key=lambda item: item[0], reverse=True)
+    return [row for _, row in report]
+
+
+def _valid_timestamp(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _valid_duration(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return max(0, float(value)) if math.isfinite(value) else None
+
+
+def _format_usage_timestamp(value):
+    if value is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(value).astimezone().isoformat(timespec="seconds")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
 def persist_session():
     session, profile = st.session_state.session, st.session_state.profile
     save_json(rdir(profile["name"]) / "sessions" / f"{session['id']}.json", session)
@@ -1131,11 +1228,12 @@ def cancel_session():
 def start_session():
     profile = st.session_state.profile
     session_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
+    started_at = time.time()
     st.session_state.session = {
         "id": session_id,
-        "started": time.time(),
+        "started": started_at,
         "active_seconds": 0,
-        "active_started_at": time.time(),
+        "active_started_at": started_at,
         "history": [],
         "notes": [],
         "current_topic": None,
@@ -1170,6 +1268,8 @@ def run_turn(user_text, hidden=False, turn_mode="interview"):
             and message["say"].strip()
         ][-12:]
     ) or "- None yet."
+    product = profile.get("product")
+    product = product.strip() if isinstance(product, str) else ""
     if turn_mode == "final_question":
         turn_instruction = (
             "Ask one final, open-ended question inviting any additional knowledge, "
@@ -1190,7 +1290,7 @@ def run_turn(user_text, hidden=False, turn_mode="interview"):
         turn_instruction = ""
     system = SYSTEM_TEMPLATE.format(
         name=profile["name"], role=profile["role"], months=profile["months"],
-        minutes=profile["minutes"],
+        product=product or "not provided", minutes=profile["minutes"],
         current_topic=session.get("current_topic") or "not chosen yet",
         elapsed=elapsed, turn_instruction=turn_instruction, topic_map=topic_map,
         recent_questions=recent_questions,
@@ -1298,7 +1398,10 @@ def end_session():
             profile["topics"][canonical] = status
     profile["last_gaps"] = result.get("gaps", [])
     save_profile()
-    session["ended"] = time.time()
+    ended_at = time.time()
+    session["active_seconds"] = session_elapsed_seconds(session, now=ended_at)
+    session["active_started_at"] = None
+    session["ended"] = ended_at
     persist_session()
     st.session_state.session = None
 
@@ -1360,10 +1463,20 @@ def publish(profile, mission_id, include_pending):
     return results
 
 
-def dictation_input(label, placeholder, key):
+def dictation_input(
+    label,
+    placeholder,
+    key,
+    messages=None,
+    person_name="",
+    input_enabled=True,
+):
     return DICTATION_INPUT(
         label=label,
         placeholder=placeholder,
+        messages=messages or [],
+        person_name=person_name,
+        input_enabled=input_enabled,
         key=key,
         default=None,
     )
