@@ -36,7 +36,7 @@ Legacy Keeper is a Python and Streamlit application. Its main components are:
 | `interview.py` | Interview workflow UI: profile creation and selection, starting and resuming sessions, pause/end controls, transcript display, reviewing notes, publishing to MatchaOS, and Markdown export. |
 | `legacy_keeper_common.py` | Shared application logic: environment-variable loading, MatchaOS HTTP requests, model prompts and chat completions, interview/session lifecycle, JSON persistence, topic coverage, dashboard counts, publication queue data, file upload/indexing, and dictation component registration. |
 | `find_answers.py` | Employee-facing search UI. Queries published knowledge bases, displays model responses and source passages, and handles query warnings or missing sources. |
-| `components/dictation_input/index.html` | Custom Streamlit component's browser UI for typed answers, browser speech dictation, and submitting text to the Python app. |
+| `components/dictation_input/index.html` | Shared fixed-composer conversation UI for interview answers and Find Answers, including browser dictation, scrollable messages, citations, and feedback events. |
 | `.streamlit/config.toml` | Streamlit-specific workspace configuration, including the toolbar display mode. |
 | `requirements.txt` | Pinned Python package dependencies installed with `python -m pip install -r requirements.txt`. |
 | `requirements-dev.txt` | Dev-only dependencies (pytest). Install with `python -m pip install -r requirements-dev.txt`. |
@@ -173,9 +173,12 @@ topic. A person can have multiple independent sessions, including multiple
 sessions about the same topic.
 
 Pause and resume state is written to the session JSON. Elapsed active time
-excludes time spent paused. The app expects one application instance to write
-to a given data directory; its JSON-file storage is not designed for
-multi-instance concurrent writes.
+excludes time spent paused and is checkpointed when the session is saved.
+Usage reports use that recorded duration rather than extending an unfinished
+session after its last save; older sessions without active-time data have no
+reported duration. The app expects one application instance to write to a
+given data directory; its JSON-file storage is not designed for multi-instance
+concurrent writes.
 
 ## Review, publication, and search
 
@@ -213,14 +216,26 @@ withheld entirely only when there are no good sources at all. Each source
 shows its section, its confirmed/unreviewed status, and an Unverified /
 anecdotal flag. Retrieval uses `max_hits: 6` with the score threshold
 above. Questions with no supporting passages are logged to
-`interview_data/qa_misses.jsonl`, and "This answer didn't help"
-feedback to `interview_data/qa_feedback.jsonl`.
+`interview_data/qa_misses.jsonl`. Find Answers votes are logged to
+`interview_data/qa_feedback.jsonl` with a scrubbed question and answer excerpt,
+vote, optional downvote reason, search scope, and source file references; source
+passage text is not copied into the feedback record. Admin aggregates these
+votes by source file for human review. They do not automatically change source
+weights, search rankings, or model behavior. Scrubbing is best-effort, not a
+guarantee, so users should still avoid entering sensitive details. Up to the last 12 eligible
+conversation messages are sent to Matcha as history so follow-up references
+can be resolved; history is context only, not evidence. The response
+instructions allow one `CLARIFICATION:` question when ambiguity changes the
+answer. Factual answers remain grounded in retrieved sources from the
+selected scope.
 
 ## Privacy and security considerations
 
 - Interview answers are sent to the configured MatchaOS API for model
   processing. Notes are stored locally; publishing uploads eligible notes to
   MatchaOS.
+- Find Answers sends the current question and recent, locally scrubbed
+  conversation context to the configured MatchaOS API.
 - Do not enter credentials, patient names, sensitive personal information, or
   other content that should not be processed or stored by the configured
   services.
@@ -272,6 +287,7 @@ Common symptoms:
 | App says the API key is missing | Confirm `.env` exists in the working directory and `MATCHAOS_API_KEY` is set. Restart Streamlit after changing environment settings. |
 | Model request fails | Check the configured base URL, key permissions, network access, and the error shown by the app. Do not paste credentials into logs or support requests. |
 | Find Answers has no results | Confirm the profile has publication metadata, files completed indexing, the selected Mission is accessible to the API key, and the notes were not left only in local storage. |
+| Find Answers reports Mission/folder not found (HTTP 404) | The saved published folder may have been deleted, moved, or become inaccessible to the configured API key. In Administration > Publish to Matcha, republish the profile to an accessible Mission. |
 | Waiting count remains nonzero | Review the queue for pending notes, publish eligible notes, and check publish warnings and indexing status. Edited notes need publishing again. |
 | Changes do not appear in the browser | Confirm which process owns the Streamlit port, stop only the intended stale process, restart using `interviewer_matcha.py`, and reload the page. |
 | Interview notes appear incomplete | Inspect the transcript and pending notes, retry failed model turns where appropriate, and check the coverage status and suggested gaps before publishing. |

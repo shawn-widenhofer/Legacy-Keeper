@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+import admin
 import legacy_keeper_common as lkc
 import find_answers
 from interview import capture_view_options
@@ -408,6 +409,58 @@ def test_capture_statistics_uses_published_topic_metadata(tmp_path, monkeypatch)
     assert lkc.capture_statistics()["artifacts_published"] == 2
 
 
+def test_published_knowledge_bases_expose_published_topic_labels(
+    tmp_path, monkeypatch
+):
+    person_dir = tmp_path / "jane-doe"
+    person_dir.mkdir()
+    (person_dir / "profile.json").write_text(json.dumps({
+        "name": "Jane Doe",
+        "topics": {
+            "Denials": "covered",
+            "Unpublished topic": "covered",
+        },
+        "publish": {
+            "folder_id": "folder-1",
+            "published_topics": ["denials", "appeals"],
+        },
+    }))
+    (person_dir / "notes.json").write_text(json.dumps([
+        {"topic": "Appeals", "text": "Published appeal note."},
+    ]))
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+
+    bases = lkc.published_knowledge_bases()
+
+    assert bases[0]["topics"] == ["Appeals", "Denials"]
+
+
+def test_published_knowledge_bases_reconstruct_topics_from_published_notes(
+    tmp_path, monkeypatch
+):
+    person_dir = tmp_path / "jane-doe"
+    person_dir.mkdir()
+    published_note = {"topic": "Payer Contracts", "text": "Published note."}
+    unpublished_note = {"topic": "Appeals", "text": "Local-only note."}
+    (person_dir / "profile.json").write_text(json.dumps({
+        "name": "Jane Doe",
+        "publish": {
+            "folder_id": "folder-1",
+            "note_signatures": [
+                lkc.note_publication_signature(published_note),
+            ],
+        },
+    }))
+    (person_dir / "notes.json").write_text(json.dumps([
+        published_note, unpublished_note,
+    ]))
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+
+    bases = lkc.published_knowledge_bases()
+
+    assert bases[0]["topics"] == ["Payer Contracts"]
+
+
 def test_capture_statistics_returns_zero_published_without_data(tmp_path, monkeypatch):
     monkeypatch.setattr(lkc, "DATA_DIR", tmp_path / "missing")
 
@@ -467,7 +520,7 @@ def test_interview_usage_report_shows_start_end_duration_and_counts(
 
     assert [row["session_id"] for row in report] == ["active", "completed"]
     assert report[0]["status"] == "In progress / saved"
-    assert report[0]["duration_minutes"] == 2.0
+    assert report[0]["duration_minutes"] == 1.0
     assert report[0]["notes_captured"] == 2
     assert report[1]["person"] == "Jane Doe"
     assert report[1]["started_at"]
@@ -478,6 +531,65 @@ def test_interview_usage_report_shows_start_end_duration_and_counts(
         "person", "session_id", "started_at", "ended_at", "status",
         "duration_minutes", "notes_captured",
     }
+
+
+def test_interview_usage_report_omits_untracked_duration_for_saved_sessions(
+    tmp_path, monkeypatch
+):
+    profile_dir = tmp_path / "jane-doe"
+    sessions_dir = profile_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    (profile_dir / "profile.json").write_text(json.dumps({"name": "Jane Doe"}))
+    (sessions_dir / "legacy.json").write_text(json.dumps({
+        "id": "legacy",
+        "started": 1_700_000_000,
+        "active_started_at": 1_700_000_240,
+        "phase": "paused",
+    }))
+    (sessions_dir / "stale.json").write_text(json.dumps({
+        "id": "stale",
+        "started": 1_700_000_000,
+        "active_seconds": 0,
+        "active_started_at": 1_700_000_240,
+        "phase": "interview",
+    }))
+    monkeypatch.setattr(lkc, "DATA_DIR", tmp_path)
+
+    report = lkc.interview_usage_report(now=1_900_000_000)
+
+    by_id = {row["session_id"]: row for row in report}
+    assert by_id["legacy"]["status"] == "Paused"
+    assert by_id["legacy"]["duration_minutes"] is None
+    assert by_id["stale"]["duration_minutes"] is None
+
+
+def test_persist_session_checkpoints_active_time(monkeypatch, tmp_path):
+    session = {
+        "id": "active",
+        "started": 1000,
+        "active_seconds": 60,
+        "active_started_at": 1000,
+    }
+    monkeypatch.setattr(
+        lkc.st, "session_state",
+        type("SessionState", (), {
+            "session": session,
+            "profile": {"name": "Jane Doe"},
+        })(),
+    )
+    saved = {}
+    monkeypatch.setattr(
+        lkc, "time",
+        type("Clock", (), {"time": staticmethod(lambda: 1060)})(),
+    )
+    monkeypatch.setattr(lkc, "save_json", lambda path, data: saved.update(data))
+    monkeypatch.setattr(lkc, "rdir", lambda name: tmp_path)
+
+    lkc.persist_session()
+
+    assert session["active_seconds"] == 120
+    assert session["active_started_at"] == 1060
+    assert saved["active_seconds"] == 120
 
 
 # ------------------------------------------------------------------ item 6: score threshold
@@ -533,6 +645,86 @@ def test_query_withholds_all_when_no_good_sources(monkeypatch):
     assert warnings == ["Alice: indexing warning"]
 
 
+def test_query_returns_clarification_when_model_requests_one(monkeypatch):
+    monkeypatch.setattr(
+        find_answers,
+        "ask_folder",
+        lambda folder_id, question, history: (
+            "CLARIFICATION: Are you asking about cron or an individual job?",
+            [],
+            "",
+        ),
+    )
+
+    answer, sources, warnings = find_answers.query_entire_knowledge_base(
+        "How do I fix it?",
+        [],
+        [{"name": "Shawn", "folder_id": "shawn"}],
+    )
+
+    assert answer == (
+        "CLARIFICATION: Are you asking about cron or an individual job?"
+    )
+    assert sources == []
+    assert warnings == []
+
+
+def test_query_forwards_conversation_history_to_each_folder(monkeypatch):
+    history = [
+        {"role": "user", "content": "How do I troubleshoot SQL email?"},
+        {"role": "assistant", "content": "Check email.log."},
+    ]
+    received = []
+    monkeypatch.setattr(
+        find_answers,
+        "ask_folder",
+        lambda folder_id, question, chat_history: (
+            received.append(chat_history)
+            or (
+                "Check whether cron is running.",
+                [{"file_name": "email.md", "score": 0.9}],
+                "",
+            )
+        ),
+    )
+
+    find_answers.query_entire_knowledge_base(
+        "What if the log is old?",
+        history,
+        [{"name": "Shawn", "folder_id": "shawn"}],
+    )
+
+    assert received == [history]
+
+
+def test_ask_folder_sends_recent_chat_history(monkeypatch):
+    class Response:
+        status_code = 200
+        headers = {}
+        text = ""
+
+        @staticmethod
+        def json():
+            return {"status": "success", "output": [], "sources": []}
+
+    captured = {}
+
+    def fake_request(method, path, **kwargs):
+        captured.update(kwargs)
+        return Response()
+
+    monkeypatch.setattr(lkc, "request", fake_request)
+    history = [
+        {"role": "user", "content": "Earlier question."},
+        {"role": "assistant", "content": "Earlier answer."},
+    ]
+
+    lkc.ask_folder("folder-1", "What about the log?", history)
+
+    assert captured["json"]["input"] == "What about the log?"
+    assert captured["json"]["chat_history"] == history
+
+
 # ------------------------------------------------------------------ item 5: source display
 def test_describe_source():
     contents = (
@@ -572,6 +764,265 @@ def test_one_citation_per_retiree_keeps_best_source():
     ]
 
 
+def test_chat_messages_for_component_include_citations_and_feedback_state():
+    messages = [
+        {"role": "user", "text": "How do I troubleshoot SQL?"},
+        {
+            "role": "assistant",
+            "text": "Check the queue status.",
+            "sources": [
+                {
+                    "knowledge_base": "Shawn",
+                    "file_name": "older.md",
+                    "contents": "## Overview\nStatus: confirmed",
+                    "score": 0.6,
+                },
+                {
+                    "knowledge_base": "Shawn",
+                    "file_name": "best.md",
+                    "contents": "## Key situations\nStatus: confirmed",
+                    "score": 0.9,
+                },
+            ],
+        },
+    ]
+
+    rendered = find_answers.chat_messages_for_component(messages)
+
+    assert rendered[0]["text"] == messages[0]["text"]
+    assert rendered[1]["feedback_available"] is True
+    assert rendered[1]["feedback_index"] == 1
+    assert rendered[1]["citations"] == [{
+        "knowledge_base": "Shawn",
+        "file_name": "best.md",
+        "score": 0.9,
+        "section": "Key situations",
+        "status": "confirmed",
+        "unverified": False,
+        "contents": "## Key situations\nStatus: confirmed",
+    }]
+
+
+def test_available_topics_deduplicates_topics_for_search_scope():
+    assert find_answers.available_topics([
+        {"topics": ["Denials", "Appeals"]},
+        {"topics": ["denials", "Payer Contracts", ""]},
+    ]) == ["Appeals", "Denials", "Payer Contracts"]
+
+
+def test_chat_history_for_query_scrubs_and_keeps_grounded_context():
+    history = find_answers.chat_history_for_query([
+        {"role": "user", "text": "My number is 412-555-0134. How is email sent?"},
+        {
+            "role": "assistant",
+            "text": "Check email.log.",
+            "sources": [{"file_name": "email.md"}],
+        },
+        {"role": "assistant", "text": "Query failed: unavailable"},
+        {
+            "role": "assistant",
+            "text": "Which system are you referring to?",
+            "clarification": True,
+            "sources": [],
+        },
+    ])
+
+    assert history == [
+        {
+            "role": "user",
+            "content": "My number is [REDACTED PHONE]. How is email sent?",
+        },
+        {"role": "assistant", "content": "Check email.log."},
+        {"role": "assistant", "content": "Which system are you referring to?"},
+    ]
+
+
+def test_clarification_question_is_recognized_from_model_output():
+    assert find_answers.clarification_question_for_display(
+        "CLARIFICATION: Are you asking about cron?"
+    ) == "Are you asking about cron?"
+    assert find_answers.clarification_question_for_display(
+        "Here are the documented steps."
+    ) is None
+
+
+def test_answer_feedback_is_logged_only_once(monkeypatch):
+    class SessionState(dict):
+        __getattr__ = dict.__getitem__
+
+    session_state = SessionState(employee_kb_chat=[
+        {"role": "user", "text": "How do I troubleshoot SQL?"},
+        {
+            "role": "assistant",
+            "text": "Check the queue.",
+            "sources": [],
+            "scope": "Entire knowledge base",
+        },
+    ])
+    feedback = []
+    monkeypatch.setattr(find_answers.st, "session_state", session_state)
+    monkeypatch.setattr(
+        find_answers, "log_qa_feedback",
+        lambda **record: feedback.append(record),
+    )
+
+    def request_rerun():
+        raise RuntimeError("rerun requested")
+
+    monkeypatch.setattr(find_answers.st, "rerun", request_rerun)
+    event = {
+        "feedback_id": "feedback-1",
+        "message_index": 1,
+        "vote": "down",
+        "reason": "Incomplete",
+        "reason": "Incomplete",
+    }
+
+    with pytest.raises(RuntimeError, match="rerun requested"):
+        find_answers._record_answer_feedback(event)
+    find_answers._record_answer_feedback(event)
+
+    assert feedback == [{
+        "question": "How do I troubleshoot SQL?",
+        "answer": "Check the queue.",
+        "vote": "down",
+        "scope": "Entire knowledge base",
+        "sources": [],
+        "reason": "Incomplete",
+    }]
+    assert session_state.employee_kb_chat[1]["feedback_submitted"] is True
+    assert session_state.employee_kb_chat[1]["feedback_vote"] == "down"
+
+
+def test_chat_messages_for_component_include_citations_and_feedback_state():
+    messages = [
+        {"role": "user", "text": "How do I troubleshoot SQL?"},
+        {
+            "role": "assistant",
+            "text": "Check the queue status.",
+            "sources": [
+                {
+                    "knowledge_base": "Shawn",
+                    "file_name": "older.md",
+                    "contents": "## Overview\nStatus: confirmed",
+                    "score": 0.6,
+                },
+                {
+                    "knowledge_base": "Shawn",
+                    "file_name": "best.md",
+                    "contents": "## Key situations\nStatus: confirmed",
+                    "score": 0.9,
+                },
+            ],
+        },
+    ]
+
+    rendered = find_answers.chat_messages_for_component(messages)
+
+    assert rendered[0]["text"] == messages[0]["text"]
+    assert rendered[1]["feedback_available"] is True
+    assert rendered[1]["feedback_index"] == 1
+    assert rendered[1]["citations"] == [{
+        "knowledge_base": "Shawn",
+        "file_name": "best.md",
+        "score": 0.9,
+        "section": "Key situations",
+        "status": "confirmed",
+        "unverified": False,
+        "contents": "## Key situations\nStatus: confirmed",
+    }]
+
+
+def test_chat_messages_for_component_marks_clarifying_question():
+    rendered = find_answers.chat_messages_for_component([
+        {
+            "role": "assistant",
+            "text": "Which process do you mean?",
+            "clarification": True,
+            "sources": [],
+        },
+    ])
+
+    assert rendered[0]["clarification"] is True
+    assert "feedback_available" not in rendered[0]
+
+
+def test_answer_feedback_is_logged_only_once(monkeypatch):
+    class SessionState(dict):
+        __getattr__ = dict.__getitem__
+
+    session_state = SessionState(employee_kb_chat=[
+        {"role": "user", "text": "How do I troubleshoot SQL?"},
+        {
+            "role": "assistant",
+            "text": "Check the queue.",
+            "sources": [],
+            "scope": "Entire knowledge base",
+        },
+    ])
+    feedback = []
+    monkeypatch.setattr(find_answers.st, "session_state", session_state)
+    monkeypatch.setattr(
+        find_answers, "log_qa_feedback",
+        lambda **record: feedback.append(record),
+    )
+
+    def request_rerun():
+        raise RuntimeError("rerun requested")
+
+    monkeypatch.setattr(find_answers.st, "rerun", request_rerun)
+    event = {
+        "feedback_id": "feedback-1",
+        "message_index": 1,
+        "vote": "down",
+        "reason": "Incomplete",
+    }
+
+    with pytest.raises(RuntimeError, match="rerun requested"):
+        find_answers._record_answer_feedback(event)
+    find_answers._record_answer_feedback(event)
+
+    assert feedback == [{
+        "question": "How do I troubleshoot SQL?",
+        "answer": "Check the queue.",
+        "vote": "down",
+        "scope": "Entire knowledge base",
+        "sources": [],
+        "reason": "Incomplete",
+    }]
+    assert session_state.employee_kb_chat[1]["feedback_submitted"] is True
+    assert session_state.employee_kb_chat[1]["feedback_vote"] == "down"
+
+
+def test_answer_feedback_ignores_clarification_messages(monkeypatch):
+    class SessionState(dict):
+        __getattr__ = dict.__getitem__
+
+    session_state = SessionState(employee_kb_chat=[
+        {"role": "user", "text": "Which system?"},
+        {
+            "role": "assistant",
+            "text": "Which system are you referring to?",
+            "sources": [],
+            "clarification": True,
+        },
+    ])
+    feedback = []
+    monkeypatch.setattr(find_answers.st, "session_state", session_state)
+    monkeypatch.setattr(
+        find_answers,
+        "log_qa_feedback",
+        lambda question, answer, count: feedback.append((question, answer, count)),
+    )
+
+    find_answers._record_answer_feedback(
+        {"feedback_id": "feedback-clarification", "message_index": 1}
+    )
+
+    assert feedback == []
+    assert "feedback_submitted" not in session_state.employee_kb_chat[1]
+
+
 def test_query_omits_retirees_who_did_not_cover_the_topic(monkeypatch):
     def fake_ask(folder_id, question, history):
         if folder_id == "f-no-answer":
@@ -607,6 +1058,48 @@ def test_query_omits_retirees_who_did_not_cover_the_topic(monkeypatch):
     assert "Shawn" in answer
     assert [source["knowledge_base"] for source in sources] == ["Shawn"]
     assert warnings == []
+
+
+def test_query_continues_when_published_folder_is_missing(monkeypatch):
+    def fake_ask(folder_id, question, history):
+        if folder_id == "missing":
+            raise lkc.MatchaFolderNotFoundError(
+                "Republish this profile to a Mission you can access."
+            )
+        return (
+            "The answer is in the saved documents.",
+            [{"file_name": "answer.md", "score": 0.9}],
+            "",
+        )
+
+    monkeypatch.setattr(find_answers, "ask_folder", fake_ask)
+
+    answer, sources, warnings = find_answers.query_entire_knowledge_base(
+        "How do I do this?",
+        [],
+        [
+            {"name": "Missing profile", "folder_id": "missing"},
+            {"name": "Available profile", "folder_id": "available"},
+        ],
+    )
+
+    assert "Available profile" in answer
+    assert [source["knowledge_base"] for source in sources] == ["Available profile"]
+    assert warnings == [
+        "Missing profile: Republish this profile to a Mission you can access."
+    ]
+
+
+def test_mission_query_404_gives_republish_guidance():
+    class Response:
+        status_code = 404
+        text = '{"error":"Mission, folder or file not found"}'
+
+    with pytest.raises(
+        lkc.MatchaFolderNotFoundError,
+        match="Administration > Publish to Matcha",
+    ):
+        lkc.check(Response(), "mission query")
 
 
 def test_no_coverage_detection_ignores_later_caveats():
@@ -692,8 +1185,147 @@ def test_log_qa_miss_and_feedback(tmp_path, monkeypatch):
     assert record["warnings"] == ["Jane: warning"]
     assert record["timestamp"]
 
-    lkc.log_qa_feedback("How do I appeal?", "An answer." * 100, 2)
+    lkc.log_qa_feedback(
+        "How do I appeal? Call 412-555-0134.",
+        "An answer." * 100,
+        vote="down",
+        scope="Entire knowledge base",
+        sources=[{
+            "knowledge_base": "Jane",
+            "file_name": "appeals.md",
+            "contents": "Passage not stored in feedback.",
+        }],
+        reason="Incomplete",
+    )
     feedback = json.loads((tmp_path / "qa_feedback.jsonl").read_text().strip())
-    assert feedback["question"] == "How do I appeal?"
-    assert feedback["sources"] == 2
+    assert feedback["question"] == "How do I appeal? Call [REDACTED PHONE]."
+    assert feedback["vote"] == "down"
+    assert feedback["reason"] == "Incomplete"
+    assert feedback["scope"] == "Entire knowledge base"
+    assert feedback["sources"] == 1
+    assert feedback["source_refs"] == [{
+        "knowledge_base": "Jane",
+        "file_name": "appeals.md",
+    }]
     assert len(feedback["answer_excerpt"]) == 500
+
+
+def test_answer_feedback_upvote_captures_scope_and_source_refs(monkeypatch):
+    class SessionState(dict):
+        __getattr__ = dict.__getitem__
+
+    session_state = SessionState(employee_kb_chat=[
+        {"role": "user", "text": "How do I troubleshoot SQL email?"},
+        {
+            "role": "assistant",
+            "text": "Check email.log.",
+            "scope": "Email operations",
+            "sources": [{
+                "knowledge_base": "Shawn Widenhofer",
+                "file_name": "troubleshooting-sql-email.md",
+                "contents": "Published note content.",
+            }],
+        },
+    ])
+    feedback = []
+    monkeypatch.setattr(find_answers.st, "session_state", session_state)
+    monkeypatch.setattr(
+        find_answers,
+        "log_qa_feedback",
+        lambda **record: feedback.append(record),
+    )
+    monkeypatch.setattr(
+        find_answers.st,
+        "rerun",
+        lambda: (_ for _ in ()).throw(RuntimeError("rerun requested")),
+    )
+
+    with pytest.raises(RuntimeError, match="rerun requested"):
+        find_answers._record_answer_feedback({
+            "feedback_id": "feedback-up",
+            "message_index": 1,
+            "vote": "up",
+        })
+
+    assert feedback == [{
+        "question": "How do I troubleshoot SQL email?",
+        "answer": "Check email.log.",
+        "vote": "up",
+        "scope": "Email operations",
+        "sources": [{
+            "knowledge_base": "Shawn Widenhofer",
+            "file_name": "troubleshooting-sql-email.md",
+            "contents": "Published note content.",
+        }],
+        "reason": None,
+    }]
+    assert session_state.employee_kb_chat[1]["feedback_vote"] == "up"
+
+
+def test_answer_feedback_rejects_invalid_reason_for_upvote(monkeypatch):
+    class SessionState(dict):
+        __getattr__ = dict.__getitem__
+
+    session_state = SessionState(employee_kb_chat=[
+        {"role": "user", "text": "Question"},
+        {
+            "role": "assistant",
+            "text": "Answer",
+            "sources": [],
+            "scope": "Entire knowledge base",
+        },
+    ])
+    feedback = []
+    monkeypatch.setattr(find_answers.st, "session_state", session_state)
+    monkeypatch.setattr(
+        find_answers,
+        "log_qa_feedback",
+        lambda **record: feedback.append(record),
+    )
+
+    find_answers._record_answer_feedback({
+        "feedback_id": "feedback-invalid",
+        "message_index": 1,
+        "vote": "up",
+        "reason": "Incomplete",
+    })
+
+    assert feedback == []
+    assert "feedback_vote" not in session_state.employee_kb_chat[1]
+
+
+def test_feedback_source_summary_groups_scope_and_counts_legacy_votes():
+    rows = admin._aggregate_feedback_sources([
+        {
+            "vote": "up",
+            "scope": "Entire knowledge base",
+            "source_refs": [{
+                "knowledge_base": "Shawn",
+                "file_name": "email.md",
+            }],
+        },
+        {
+            "vote": "down",
+            "scope": "Entire knowledge base",
+            "source_refs": [{
+                "knowledge_base": "Shawn",
+                "file_name": "email.md",
+            }],
+        },
+        {
+            "scope": "Entire knowledge base",
+            "source_refs": [{
+                "knowledge_base": "Shawn",
+                "file_name": "email.md",
+            }],
+        },
+    ])
+
+    assert rows == [{
+        "scope": "Entire knowledge base",
+        "knowledge_base": "Shawn",
+        "source_file": "email.md",
+        "helpful_votes": 1,
+        "not_helpful_votes": 2,
+        "total_votes": 3,
+    }]

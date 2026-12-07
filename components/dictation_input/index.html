@@ -35,7 +35,7 @@
 
       #chat-shell {
         width: 100%;
-        height: 500px;
+        height: 740px;
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -80,11 +80,15 @@
       #conversation {
         min-height: 0;
         flex: 1;
-        overflow-y: auto;
-        overscroll-behavior: contain;
+        overflow-y: scroll;
+        overscroll-behavior-y: contain;
         padding: 1.25rem clamp(0.9rem, 4vw, 2rem);
         background: #dfe8f0;
-        scroll-behavior: smooth;
+      }
+
+      #conversation:focus-visible {
+        outline: 2px solid #4c83a5;
+        outline-offset: -2px;
       }
 
       #conversation::-webkit-scrollbar {
@@ -138,6 +142,15 @@
         text-align: right;
       }
 
+      .empty-state {
+        height: 100%;
+        display: grid;
+        place-items: center;
+        color: #64798b;
+        font-size: 0.9rem;
+        text-align: center;
+      }
+
       .sender {
         margin: 0 0 0.28rem 0.2rem;
         color: #62778a;
@@ -161,10 +174,189 @@
         overflow-wrap: anywhere;
       }
 
+      .bubble.markdown {
+        padding: 0.8rem 1.1rem;
+        white-space: normal;
+        font-size: 0.94rem;
+        line-height: 1.5;
+      }
+
+      .message.assistant.markdown-response .message-content {
+        flex: 1 1 auto;
+        max-width: min(100%, 1100px);
+      }
+
+      .bubble.markdown p {
+        margin: 0 0 0.65rem;
+      }
+
+      .bubble.markdown p:last-child,
+      .bubble.markdown ul:last-child,
+      .bubble.markdown ol:last-child,
+      .bubble.markdown blockquote:last-child {
+        margin-bottom: 0;
+      }
+
+      .bubble.markdown h1,
+      .bubble.markdown h2,
+      .bubble.markdown h3,
+      .bubble.markdown h4,
+      .bubble.markdown h5,
+      .bubble.markdown h6 {
+        margin: 0.9rem 0 0.45rem;
+        color: #233d50;
+        line-height: 1.3;
+      }
+
+      .bubble.markdown h1 { font-size: 1.35rem; }
+      .bubble.markdown h2 { font-size: 1.22rem; }
+      .bubble.markdown h3 { font-size: 1.1rem; }
+      .bubble.markdown h4,
+      .bubble.markdown h5,
+      .bubble.markdown h6 { font-size: 1rem; }
+
+      .bubble.markdown h1:first-child,
+      .bubble.markdown h2:first-child,
+      .bubble.markdown h3:first-child,
+      .bubble.markdown h4:first-child,
+      .bubble.markdown h5:first-child,
+      .bubble.markdown h6:first-child {
+        margin-top: 0;
+      }
+
+      .bubble.markdown ul,
+      .bubble.markdown ol {
+        margin: 0 0 0.65rem;
+        padding-left: 1.35rem;
+      }
+
+      .bubble.markdown li + li {
+        margin-top: 0.15rem;
+      }
+
+      .bubble.markdown blockquote {
+        margin: 0.8rem 0;
+        padding: 0.1rem 0.85rem;
+        border-left: 3px solid #8da7ba;
+        color: #526a7c;
+        font-style: italic;
+      }
+
+      .bubble.markdown hr {
+        margin: 1rem 0;
+        border: 0;
+        border-top: 1px solid #cbd7e1;
+      }
+
+      .bubble.markdown code {
+        padding: 0.08rem 0.28rem;
+        border-radius: 4px;
+        background: #e2eaf1;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 0.92em;
+      }
+
+      .bubble.markdown pre {
+        overflow-x: auto;
+        padding: 0.7rem;
+        border-radius: 8px;
+        background: #e2eaf1;
+      }
+
+      .bubble.markdown pre code {
+        padding: 0;
+        background: transparent;
+      }
+
       .message.user .bubble {
         border-color: #bfd5e6;
         border-radius: 16px 4px 16px 16px;
         background: #d5e4ef;
+      }
+
+      .citations {
+        margin-top: 0.65rem;
+      }
+
+      .citations-heading {
+        margin: 0 0 0.35rem 0.2rem;
+        color: #62778a;
+        font-size: 0.73rem;
+        font-weight: 700;
+      }
+
+      .citation {
+        margin-top: 0.35rem;
+        border: 1px solid #cbd7e1;
+        border-radius: 10px;
+        background: #e8eef4;
+      }
+
+      .citation summary {
+        padding: 0.5rem 0.65rem;
+        color: #35556e;
+        font-size: 0.78rem;
+        cursor: pointer;
+      }
+
+      .citation-meta,
+      .citation-contents {
+        margin: 0;
+        padding: 0 0.65rem 0.55rem;
+        color: #536a7c;
+        font-size: 0.76rem;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .citation-contents {
+        color: #263b4b;
+      }
+
+      .feedback-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.35rem;
+        margin-top: 0.45rem;
+        color: #62778a;
+        font-size: 0.74rem;
+      }
+
+      .feedback-votes,
+      .feedback-reasons {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.3rem;
+      }
+
+      .feedback-votes[hidden],
+      .feedback-reasons[hidden] {
+        display: none !important;
+      }
+
+      .feedback-reasons {
+        flex-basis: 100%;
+      }
+
+      .feedback-button {
+        padding: 0.25rem 0.45rem;
+        border: 1px solid #cbd7e1;
+        border-radius: 7px;
+        background: #e8eef4;
+        color: #35556e;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      .feedback-button:hover {
+        background: #dce7ef;
+      }
+
+      .feedback-thanks {
+        color: #486b84;
       }
 
       .composer {
@@ -172,6 +364,58 @@
         padding: 0.85rem 1rem 0.75rem;
         border-top: 1px solid #cbd7e1;
         background: #e7eef4;
+      }
+
+      .topics-banner[hidden] {
+        display: none !important;
+      }
+
+      .topics-banner {
+        min-height: 2.8rem;
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        padding: 0.35rem 1rem;
+        border-top: 1px solid #cbd7e1;
+        background: #e2eaf1;
+      }
+
+      .topics-label {
+        flex: 0 0 auto;
+        color: #405a6d;
+        font-size: 0.72rem;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .topics-list {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        overflow-x: auto;
+        overflow-y: hidden;
+        white-space: nowrap;
+        scrollbar-width: thin;
+        overscroll-behavior-x: contain;
+      }
+
+      .topic-chip {
+        flex: 0 0 auto;
+        padding: 0.22rem 0.52rem;
+        border: 1px solid #c6d5e0;
+        border-radius: 999px;
+        background: #edf3f7;
+        color: #35556e;
+        font-size: 0.7rem;
+        line-height: 1.25;
+      }
+
+      .topics-empty {
+        color: #62778a;
+        font-size: 0.72rem;
       }
 
       #input-area[hidden],
@@ -202,8 +446,8 @@
       #message {
         display: block;
         width: 100%;
-        min-height: 3.15rem;
-        max-height: 8rem;
+        min-height: 6rem;
+        max-height: 10rem;
         resize: none;
         overflow-y: auto;
         padding: 0.78rem 0.9rem;
@@ -222,6 +466,13 @@
       #message:focus-visible {
         border-color: #4c83a5;
         box-shadow: 0 0 0 3px rgba(59, 111, 147, 0.16);
+      }
+
+      #chat-shell.compact-input #message {
+        min-height: 2.7rem;
+        max-height: 2.7rem;
+        padding-top: 0.45rem;
+        padding-bottom: 0.45rem;
       }
 
       .composer-footer {
@@ -292,6 +543,29 @@
         margin-top: 0.3rem;
       }
 
+      #status[data-pending="true"] {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+      }
+
+      #status[data-pending="true"]::before {
+        width: 0.8rem;
+        height: 0.8rem;
+        flex: 0 0 0.8rem;
+        border: 2px solid #b5c5d2;
+        border-top-color: #3b6f93;
+        border-radius: 50%;
+        animation: status-spin 0.8s linear infinite;
+        content: "";
+      }
+
+      @keyframes status-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
       @media (max-width: 640px) {
         #chat-shell {
           height: 460px;
@@ -307,8 +581,17 @@
           max-width: 88%;
         }
 
+        .bubble.markdown {
+          padding: 0.85rem 1rem;
+        }
+
         .composer {
           padding: 0.7rem;
+        }
+
+        .topics-banner {
+          gap: 0.45rem;
+          padding: 0.35rem 0.7rem;
         }
 
         .composer-footer {
@@ -336,15 +619,21 @@
     </style>
   </head>
   <body>
-    <section id="chat-shell" aria-label="Interview conversation">
+    <section id="chat-shell" aria-label="Conversation">
       <header class="chat-header">
         <div class="chat-title">
           <span class="status-dot" aria-hidden="true"></span>
-          <span>Conversation</span>
+          <span id="chat-title">Conversation</span>
         </div>
         <div class="chat-caption">Your knowledge, captured as it unfolds</div>
       </header>
-      <div id="conversation" role="log" aria-live="polite"></div>
+      <div
+        id="conversation"
+        role="log"
+        aria-label="Conversation messages"
+        aria-live="polite"
+        tabindex="0"
+      ></div>
       <div class="composer">
         <div id="input-area">
           <label id="label" for="message">Your answer</label>
@@ -373,20 +662,54 @@
           Review the conversation above and use the controls to continue.
         </div>
       </div>
+      <aside
+        id="topics-banner"
+        class="topics-banner"
+        aria-label="Published topics"
+        hidden
+      >
+        <span class="topics-label">Topics on file</span>
+        <div
+          id="topics-list"
+          class="topics-list"
+          role="list"
+          aria-label="Topics available to ask about"
+          tabindex="0"
+        ></div>
+      </aside>
     </section>
     <script>
       const shell = document.getElementById("chat-shell");
       const conversation = document.getElementById("conversation");
+      const topicsBanner = document.getElementById("topics-banner");
+      const topicsList = document.getElementById("topics-list");
       const inputArea = document.getElementById("input-area");
       const readOnlyNotice = document.getElementById("read-only-notice");
       const textarea = document.getElementById("message");
       const label = document.getElementById("label");
+      const title = document.getElementById("chat-title");
+      const caption = document.querySelector(".chat-caption");
       const dictateButton = document.getElementById("dictate");
       const submitButton = document.getElementById("submit");
       const status = document.getElementById("status");
       let recognition = null;
       let interimText = "";
       let pendingSubmit = false;
+      let statusSayings = [];
+      let statusRotationTimer = null;
+      let currentMessages = [];
+      let currentPersonName = "You";
+      let submitStatus = "Sending your answer…";
+      let assistantName = "Legacy Keeper";
+      let feedbackEnabled = false;
+      let feedbackReasons = [];
+      let emptyMessage = "";
+      let hasRenderedMessages = false;
+      let markdownEnabled = false;
+      let componentReady = false;
+      let lastFrameHeight = null;
+      let renderedMessageState = null;
+      let renderedTopicsState = null;
 
       function sendMessage(type, extra = {}) {
         window.parent.postMessage(
@@ -395,17 +718,63 @@
         );
       }
 
+      function stopStatusRotation() {
+        if (statusRotationTimer !== null) {
+          window.clearInterval(statusRotationTimer);
+          statusRotationTimer = null;
+        }
+      }
+
+      function startPendingStatus() {
+        stopStatusRotation();
+        status.dataset.pending = "true";
+        if (!statusSayings.length) {
+          status.textContent = submitStatus;
+          return;
+        }
+        let index = Math.floor(Math.random() * statusSayings.length);
+        const showNextSaying = () => {
+          status.textContent = statusSayings[index];
+          index = (index + 1) % statusSayings.length;
+        };
+        showNextSaying();
+        statusRotationTimer = window.setInterval(showNextSaying, 3000);
+      }
+
       function setReady() {
-        sendMessage("streamlit:componentReady", { apiVersion: 1 });
-        sendMessage("streamlit:setFrameHeight", {
-          height: Math.ceil(shell.getBoundingClientRect().height + 4),
-        });
+        if (!componentReady) {
+          sendMessage("streamlit:componentReady", { apiVersion: 1 });
+          componentReady = true;
+        }
+        resizeChatShell();
+      }
+
+      function resizeChatShell() {
+        let height = 740;
+        try {
+          const frameTop = window.frameElement.getBoundingClientRect().top;
+          height = Math.min(
+            height,
+            window.parent.innerHeight - frameTop - 12,
+          );
+        } catch (error) {
+          height = Math.min(height, window.innerHeight - 12);
+        }
+        height = Math.max(220, Math.floor(height));
+        if (shell.style.height !== `${height}px`) {
+          shell.style.height = `${height}px`;
+        }
+        const frameHeight = height + 4;
+        if (lastFrameHeight !== frameHeight) {
+          sendMessage("streamlit:setFrameHeight", { height: frameHeight });
+          lastFrameHeight = frameHeight;
+        }
       }
 
       function updateControls() {
         submitButton.disabled = pendingSubmit || !textarea.value.trim();
         textarea.style.height = "auto";
-        textarea.style.height = `${Math.min(textarea.scrollHeight, 128)}px`;
+        textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
       }
 
       function initials(name) {
@@ -418,15 +787,229 @@
           .toUpperCase();
       }
 
+      function appendInlineMarkdown(container, text) {
+        const pattern =
+          /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`|\*[^*\n]+?\*|_[^_\n]+?_)/g;
+        let cursor = 0;
+        let match;
+        while ((match = pattern.exec(text)) !== null) {
+          if (match.index > cursor) {
+            container.append(
+              document.createTextNode(text.slice(cursor, match.index)),
+            );
+          }
+          const token = match[0];
+          const isCode = token.startsWith("`");
+          const isBold = token.startsWith("**") || token.startsWith("__");
+          const markerLength = isCode ? 1 : isBold ? 2 : 1;
+          const element = document.createElement(
+            isCode ? "code" : isBold ? "strong" : "em",
+          );
+          const contents = token.slice(markerLength, -markerLength);
+          if (isCode) {
+            element.textContent = contents;
+          } else {
+            appendInlineMarkdown(element, contents);
+          }
+          container.append(element);
+          cursor = match.index + token.length;
+        }
+        if (cursor < text.length) {
+          container.append(document.createTextNode(text.slice(cursor)));
+        }
+      }
+
+      function renderMarkdown(container, markdown) {
+        const lines = String(markdown).replace(/\r\n?/g, "\n").split("\n");
+        let paragraph = [];
+        let list = null;
+        let quote = [];
+        let code = null;
+
+        const flushParagraph = () => {
+          if (!paragraph.length) return;
+          const element = document.createElement("p");
+          appendInlineMarkdown(element, paragraph.join(" "));
+          container.append(element);
+          paragraph = [];
+        };
+        const flushList = () => {
+          if (!list) return;
+          container.append(list.element);
+          list = null;
+        };
+        const flushQuote = () => {
+          if (!quote.length) return;
+          const element = document.createElement("blockquote");
+          const content = document.createElement("p");
+          appendInlineMarkdown(content, quote.join(" "));
+          element.append(content);
+          container.append(element);
+          quote = [];
+        };
+        const flushBlocks = () => {
+          flushParagraph();
+          flushList();
+          flushQuote();
+        };
+
+        for (const line of lines) {
+          if (code !== null) {
+            if (/^\s*```/.test(line)) {
+              const pre = document.createElement("pre");
+              const codeElement = document.createElement("code");
+              codeElement.textContent = code.join("\n");
+              pre.append(codeElement);
+              container.append(pre);
+              code = null;
+            } else {
+              code.push(line);
+            }
+            continue;
+          }
+
+          if (/^\s*```/.test(line)) {
+            flushBlocks();
+            code = [];
+            continue;
+          }
+          if (!line.trim()) {
+            flushBlocks();
+            continue;
+          }
+
+          const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+          if (heading) {
+            flushBlocks();
+            const element = document.createElement(`h${heading[1].length}`);
+            appendInlineMarkdown(element, heading[2]);
+            container.append(element);
+            continue;
+          }
+          if (/^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line)) {
+            flushBlocks();
+            container.append(document.createElement("hr"));
+            continue;
+          }
+
+          const quoteLine = line.match(/^\s{0,3}>\s?(.*)$/);
+          if (quoteLine) {
+            flushParagraph();
+            flushList();
+            quote.push(quoteLine[1]);
+            continue;
+          }
+          flushQuote();
+
+          const listItem = line.match(/^\s{0,3}([-*+]|\d+\.)\s+(.+)$/);
+          if (listItem) {
+            flushParagraph();
+            const listType = /^\d/.test(listItem[1]) ? "ol" : "ul";
+            if (list && list.type !== listType) flushList();
+            if (!list) {
+              list = {
+                type: listType,
+                element: document.createElement(listType),
+              };
+            }
+            const item = document.createElement("li");
+            appendInlineMarkdown(item, listItem[2]);
+            list.element.append(item);
+            continue;
+          }
+
+          flushList();
+          paragraph.push(line.trim());
+        }
+
+        flushBlocks();
+        if (code !== null) {
+          const pre = document.createElement("pre");
+          const codeElement = document.createElement("code");
+          codeElement.textContent = code.join("\n");
+          pre.append(codeElement);
+          container.append(pre);
+        }
+      }
+
+      function renderTopics(topics) {
+        const topicState = JSON.stringify(topics);
+        if (topicState === renderedTopicsState) return;
+        renderedTopicsState = topicState;
+        topicsList.replaceChildren();
+        if (!Array.isArray(topics)) {
+          topicsBanner.hidden = true;
+          return;
+        }
+        const uniqueTopics = [
+          ...new Map(
+            topics
+              .filter((topic) => typeof topic === "string" && topic.trim())
+              .map((topic) => [topic.trim().toLocaleLowerCase(), topic.trim()]),
+          ).values(),
+        ];
+        if (!uniqueTopics.length) {
+          const empty = document.createElement("span");
+          empty.className = "topics-empty";
+          empty.textContent = "No published topics are listed for this scope.";
+          topicsList.append(empty);
+        } else {
+          uniqueTopics.forEach((topic) => {
+            const chip = document.createElement("span");
+            chip.className = "topic-chip";
+            chip.setAttribute("role", "listitem");
+            chip.textContent = topic;
+            topicsList.append(chip);
+          });
+        }
+        topicsBanner.hidden = false;
+      }
+
       function renderMessages(messages, personName) {
+        const messageState = JSON.stringify([
+          messages,
+          personName,
+          assistantName,
+          feedbackEnabled,
+          emptyMessage,
+          markdownEnabled,
+        ]);
+        if (messageState === renderedMessageState) return;
+        renderedMessageState = messageState;
+
+        const previousScrollTop = conversation.scrollTop;
+        const distanceFromBottom =
+          conversation.scrollHeight
+          - conversation.clientHeight
+          - previousScrollTop;
+        const hasNewMessages =
+          messages.length > currentMessages.length
+          || messages.some((message, index) => {
+            const previous = currentMessages[index];
+            return (
+              !previous
+              || message.role !== previous.role
+              || message.text !== previous.text
+            );
+          });
+        const shouldFollowLatest =
+          !hasRenderedMessages || hasNewMessages || distanceFromBottom <= 48;
+        hasRenderedMessages = true;
+        currentMessages = messages;
+        currentPersonName = personName;
         conversation.replaceChildren();
+        let renderedCount = 0;
         for (const item of messages) {
           const role = item.role === "user" ? "user" : "assistant";
           const content = String(item.text || "");
           if (!content.trim()) continue;
+          renderedCount += 1;
 
           const row = document.createElement("article");
           row.className = `message ${role}`;
+          if (role === "assistant" && markdownEnabled) {
+            row.classList.add("markdown-response");
+          }
           const avatar = document.createElement("div");
           avatar.className = "avatar";
           avatar.setAttribute("aria-hidden", "true");
@@ -437,17 +1020,143 @@
           const sender = document.createElement("div");
           sender.className = "sender";
           sender.textContent =
-            role === "assistant" ? "Legacy Keeper" : personName || "You";
+            role === "assistant"
+              ? item.clarification
+                ? `${assistantName} · clarification`
+                : assistantName
+              : personName || "You";
           const bubble = document.createElement("div");
           bubble.className = "bubble";
-          bubble.textContent = content;
+          if (role === "assistant" && markdownEnabled) {
+            bubble.classList.add("markdown");
+            renderMarkdown(bubble, content);
+          } else {
+            bubble.textContent = content;
+          }
 
           body.append(sender, bubble);
+          const citations = Array.isArray(item.citations) ? item.citations : [];
+          if (role === "assistant" && citations.length) {
+            const citationGroup = document.createElement("section");
+            citationGroup.className = "citations";
+            const heading = document.createElement("div");
+            heading.className = "citations-heading";
+            heading.textContent = "Sources";
+            citationGroup.append(heading);
+            citations.forEach((citation, index) => {
+              const details = document.createElement("details");
+              details.className = "citation";
+              const summary = document.createElement("summary");
+              summary.textContent =
+                `[${index + 1}] ${citation.knowledge_base || "Knowledge base"} · ${citation.file_name || "?"}`;
+              const meta = document.createElement("p");
+              meta.className = "citation-meta";
+              const metadata = [
+                `Section: ${citation.section || "Unknown section"}`,
+                `Status: ${citation.status || "unknown"}`,
+              ];
+              if (citation.unverified) {
+                metadata.push("Unverified / anecdotal");
+              }
+              if (citation.score !== undefined && citation.score !== null) {
+                metadata.push(`Score: ${citation.score}`);
+              }
+              meta.textContent = metadata.join(" · ");
+              const passage = document.createElement("p");
+              passage.className = "citation-contents";
+              passage.textContent = String(citation.contents || "");
+              details.append(summary, meta, passage);
+              citationGroup.append(details);
+            });
+            body.append(citationGroup);
+          }
+          if (
+            role === "assistant"
+            && feedbackEnabled
+            && item.feedback_available
+          ) {
+            const feedbackControls = document.createElement("div");
+            feedbackControls.className = "feedback-controls";
+            feedbackControls.dataset.feedbackIndex =
+              String(item.feedback_index);
+            if (item.feedback_vote) {
+              const thanks = document.createElement("span");
+              thanks.className = "feedback-thanks";
+              thanks.textContent = item.feedback_vote === "up"
+                ? "Thanks — marked helpful."
+                : "Thanks — marked not helpful.";
+              feedbackControls.append(thanks);
+            } else if (item.feedback_submitted) {
+              const thanks = document.createElement("span");
+              thanks.className = "feedback-thanks";
+              thanks.textContent = "Thanks for your feedback.";
+              feedbackControls.append(thanks);
+            } else {
+              const prompt = document.createElement("span");
+              prompt.className = "feedback-prompt";
+              prompt.textContent = "Was this answer helpful?";
+              const votes = document.createElement("div");
+              votes.className = "feedback-votes";
+              const helpfulButton = document.createElement("button");
+              helpfulButton.type = "button";
+              helpfulButton.className = "feedback-button";
+              helpfulButton.dataset.feedbackVote = "up";
+              helpfulButton.setAttribute("aria-label", "Mark answer helpful");
+              helpfulButton.textContent = "👍 Helpful";
+              const notHelpfulButton = document.createElement("button");
+              notHelpfulButton.type = "button";
+              notHelpfulButton.className = "feedback-button";
+              notHelpfulButton.dataset.feedbackVote = "down";
+              notHelpfulButton.setAttribute(
+                "aria-label",
+                "Mark answer not helpful",
+              );
+              notHelpfulButton.textContent = "👎 Not helpful";
+              votes.append(helpfulButton, notHelpfulButton);
+
+              const reasons = document.createElement("div");
+              reasons.className = "feedback-reasons";
+              reasons.hidden = true;
+              reasons.setAttribute("role", "group");
+              reasons.setAttribute(
+                "aria-label",
+                "Optional reason this answer was not helpful",
+              );
+              feedbackReasons.forEach((reason) => {
+                const reasonButton = document.createElement("button");
+                reasonButton.type = "button";
+                reasonButton.className = "feedback-button";
+                reasonButton.dataset.feedbackReason = reason;
+                reasonButton.textContent = reason;
+                reasons.append(reasonButton);
+              });
+              const skipButton = document.createElement("button");
+              skipButton.type = "button";
+              skipButton.className = "feedback-button";
+              skipButton.dataset.feedbackSkip = "true";
+              skipButton.textContent = "Skip reason";
+              reasons.append(skipButton);
+              feedbackControls.append(prompt, votes, reasons);
+            }
+            body.append(feedbackControls);
+          }
           row.append(avatar, body);
           conversation.append(row);
         }
+        if (!renderedCount && emptyMessage) {
+          const emptyState = document.createElement("div");
+          emptyState.className = "empty-state";
+          emptyState.textContent = emptyMessage;
+          conversation.append(emptyState);
+        }
         requestAnimationFrame(() => {
-          conversation.scrollTop = conversation.scrollHeight;
+          requestAnimationFrame(() => {
+            const maxScrollTop =
+              conversation.scrollHeight - conversation.clientHeight;
+            conversation.scrollTop = shouldFollowLatest
+              ? maxScrollTop
+              : Math.min(previousScrollTop, maxScrollTop);
+          });
         });
       }
 
@@ -456,8 +1165,12 @@
         if (!text || pendingSubmit) return;
         pendingSubmit = true;
         textarea.readOnly = true;
-        status.textContent = "Sending your answer…";
+        startPendingStatus();
         updateControls();
+        renderMessages(
+          [...currentMessages, { role: "user", text }],
+          currentPersonName,
+        );
         const submitId =
           typeof crypto.randomUUID === "function"
             ? crypto.randomUUID()
@@ -467,6 +1180,27 @@
         });
         textarea.value = "";
         updateControls();
+      }
+
+      function submitAnswerFeedback(controls, vote, reason = null) {
+        const feedbackId =
+          typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random()}`;
+        const thanks = document.createElement("span");
+        thanks.className = "feedback-thanks";
+        thanks.textContent = vote === "up"
+          ? "Thanks — marked helpful."
+          : "Thanks — marked not helpful.";
+        controls.replaceChildren(thanks);
+        sendMessage("streamlit:setComponentValue", {
+          value: {
+            feedback_id: feedbackId,
+            message_index: Number(controls.dataset.feedbackIndex),
+            vote,
+            reason,
+          },
+        });
       }
 
       function startDictation() {
@@ -545,8 +1279,66 @@
 
       dictateButton.addEventListener("click", startDictation);
       submitButton.addEventListener("click", submitMessage);
+      conversation.addEventListener(
+        "wheel",
+        (event) => {
+          if (event.deltaY === 0) return;
+          const maxScrollTop =
+            conversation.scrollHeight - conversation.clientHeight;
+          if (maxScrollTop <= 0) return;
+          event.preventDefault();
+          const deltaMultiplier =
+            event.deltaMode === WheelEvent.DOM_DELTA_LINE
+              ? 16
+              : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+                ? conversation.clientHeight
+                : 1;
+          conversation.scrollTop = Math.max(
+            0,
+            Math.min(
+              maxScrollTop,
+              conversation.scrollTop + event.deltaY * deltaMultiplier,
+            ),
+          );
+        },
+        { passive: false },
+      );
+      conversation.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const target = event.target;
+        const controls = target.closest(".feedback-controls");
+        if (!controls) return;
+        const voteButton = target.closest("[data-feedback-vote]");
+        if (voteButton) {
+          const vote = voteButton.dataset.feedbackVote;
+          if (vote === "down") {
+            controls.querySelector(".feedback-prompt").textContent =
+              "What could be improved? (optional)";
+            controls.querySelector(".feedback-votes").hidden = true;
+            const reasons = controls.querySelector(".feedback-reasons");
+            reasons.hidden = false;
+            reasons.querySelector("button").focus();
+          } else if (vote === "up") {
+            submitAnswerFeedback(controls, vote);
+          }
+          return;
+        }
+        const reasonButton = target.closest("[data-feedback-reason]");
+        if (reasonButton) {
+          submitAnswerFeedback(
+            controls,
+            "down",
+            reasonButton.dataset.feedbackReason,
+          );
+          return;
+        }
+        if (target.closest("[data-feedback-skip]")) {
+          submitAnswerFeedback(controls, "down");
+        }
+      });
       textarea.addEventListener("input", () => {
         status.textContent = "";
+        status.dataset.pending = "false";
         updateControls();
       });
       textarea.addEventListener("keydown", (event) => {
@@ -563,19 +1355,56 @@
       window.addEventListener("message", (event) => {
         if (event.data?.type !== "streamlit:render") return;
         const args = event.data.args || {};
+        const incomingMessages = Array.isArray(args.messages)
+          ? args.messages
+          : [];
+        const keepPendingStatus =
+          pendingSubmit && incomingMessages.length <= currentMessages.length;
         label.textContent = args.label || "Your answer";
+        title.textContent = args.conversation_title || "Conversation";
+        shell.classList.toggle("compact-input", args.compact_input === true);
+        const captionText =
+          typeof args.conversation_caption === "string"
+            ? args.conversation_caption
+            : "Your knowledge, captured as it unfolds";
+        caption.textContent = captionText;
+        caption.hidden = !captionText.trim();
+        submitStatus = args.submit_status || "Sending your answer…";
+        assistantName = args.assistant_name || "Legacy Keeper";
+        feedbackEnabled = args.feedback_enabled === true;
+        feedbackReasons = Array.isArray(args.feedback_reasons)
+          ? args.feedback_reasons.filter(
+              (reason) => typeof reason === "string" && reason.trim(),
+            )
+          : [];
+        statusSayings = Array.isArray(args.status_sayings)
+          ? args.status_sayings.filter(
+              (saying) => typeof saying === "string" && saying.trim(),
+            )
+          : [];
+        emptyMessage = args.empty_message || "";
+        markdownEnabled = args.markdown_enabled === true;
+        renderTopics(args.topics);
         textarea.placeholder = args.placeholder || "";
         const inputEnabled = args.input_enabled !== false;
         inputArea.hidden = !inputEnabled;
         readOnlyNotice.hidden = inputEnabled;
-        renderMessages(args.messages || [], args.person_name || "You");
-        pendingSubmit = false;
-        textarea.readOnly = false;
-        status.textContent = "";
+        renderMessages(
+          keepPendingStatus ? currentMessages : incomingMessages,
+          args.person_name || "You",
+        );
+        if (!keepPendingStatus) {
+          stopStatusRotation();
+          pendingSubmit = false;
+          textarea.readOnly = false;
+          status.textContent = "";
+          status.dataset.pending = "false";
+        }
         updateControls();
         setReady();
       });
 
+      window.addEventListener("resize", resizeChatShell);
       updateControls();
       setReady();
     </script>

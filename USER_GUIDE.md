@@ -133,7 +133,19 @@ Matcha.
 ## Find answers
 
 From the home page, choose **Find Answers** to query knowledge bases that have
-been published to Matcha. Check the returned sources and note-review status.
+been published to Matcha. Ask follow-up questions in the same conversation;
+recent turns are sent as context so the search can understand references, but
+answers must still be supported by sources in the selected published knowledge.
+If the request is ambiguous, Find Answers may ask one clarifying question.
+Responses are formatted with headings and lists, and expandable citations
+scroll within the conversation panel while the question box stays in place.
+While a search is running, a spinner displays a rotating status message.
+The **Topics on file** banner shows published topics in the selected search
+scope as ideas for questions. Check the returned sources and note-review
+status. After an answer, mark it helpful or not helpful; a downvote can include
+an optional reason. Admin's **Find Answers feedback** tab summarizes votes by
+source file to help prioritize human review. Votes do not automatically change
+search rankings or model behavior.
 
 ## Admin: delete local test profiles
 
@@ -147,12 +159,19 @@ profile's local profile, notes, and interview sessions. Back up
 `interview_data` first if you may need the records later.
 
 In **Usage report**, review saved interviews by profile, with start and end
-date/time, status, duration, and note count. Times use the server's local
-timezone. You can download the rows as a CSV. The report does not include
-transcripts or identify the staff operator; the app has no individual staff
-accounts. It reads the local session files, so deleting a profile also removes
-its interview history from future reports. This is a usage summary, not a
-tamper-resistant audit log.
+date/time, status, recorded active duration, and note count. Paused time is
+excluded. Active time stops at the last saved activity checkpoint; older
+sessions without tracked active time show a blank duration. Times use the
+server's local timezone. You can download the rows as a CSV. The report does
+not include transcripts or identify the staff operator; the app has no
+individual staff accounts. It reads the local session files, so deleting a
+profile also removes its interview history from future reports. This is a
+usage summary, not a tamper-resistant audit log.
+
+In **Find Answers feedback**, review helpful/not-helpful totals, downvote
+reasons, recent votes, and source files associated with feedback. Use these as
+signals for human review; individual votes do not automatically alter
+retrieval or published knowledge.
 
 This does not delete anything already published to Matcha, and it does not
 remove the Find Answers Q&A logs. Manage published content separately in

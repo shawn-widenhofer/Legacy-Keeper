@@ -6,11 +6,13 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from legacy_keeper_common import (
+    MatchaFolderNotFoundError,
     ask_folder,
     dictation_input,
     log_qa_feedback,
     log_qa_miss,
     published_knowledge_bases,
+    scrub_text,
 )
 
 SEARCHING_SAYINGS = (
@@ -44,6 +46,14 @@ SEARCHING_SAYINGS = (
     "Calling all relevant paragraphs. Please report to the search box.",
     "The knowledge base is thinking. We told it there would be no quiz.",
     "Cross-checking the notes. Their stories are remarkably consistent...",
+)
+
+FEEDBACK_REASONS = (
+    "Incorrect or unsupported",
+    "Incomplete",
+    "Unclear",
+    "Citation/source problem",
+    "Other",
 )
 
 GENERIC_QUERY_WORDS = frozenset({
@@ -120,6 +130,16 @@ def answer_text_for_display(answer: str) -> str:
         if isinstance(say, str) and say.strip():
             return say.strip()
     return answer
+
+
+def clarification_question_for_display(answer: str):
+    display_answer = answer_text_for_display(answer)
+    match = re.fullmatch(
+        r"\s*CLARIFICATION:\s*(.+?)\s*",
+        display_answer,
+        re.IGNORECASE | re.DOTALL,
+    )
+    return match.group(1).strip() if match else None
 
 
 def retiree_did_not_cover_topic(answer: str) -> bool:
@@ -254,6 +274,129 @@ def render_source_citations(sources):
             st.caption(source.get("contents", ""))
 
 
+def chat_messages_for_component(messages):
+    rendered_messages = []
+    for index, message in enumerate(messages):
+        rendered = {
+            "role": message.get("role"),
+            "text": message.get("text", ""),
+        }
+        sources = message.get("sources")
+        if rendered["role"] == "assistant" and message.get("clarification"):
+            rendered["clarification"] = True
+        elif rendered["role"] == "assistant" and isinstance(sources, list):
+            rendered["feedback_available"] = True
+            rendered["feedback_index"] = index
+            rendered["feedback_submitted"] = bool(
+                message.get("feedback_submitted") or message.get("feedback_vote")
+            )
+            rendered["feedback_vote"] = message.get("feedback_vote")
+            rendered["citations"] = []
+            for source in one_citation_per_retiree(
+                [source for source in sources if isinstance(source, dict)]
+            ):
+                description = describe_source(source)
+                rendered["citations"].append({
+                    "knowledge_base": source.get(
+                        "knowledge_base", "Knowledge base"
+                    ),
+                    "file_name": source.get("file_name", "?"),
+                    "score": source.get("score"),
+                    "section": description["section"],
+                    "status": description["status"],
+                    "unverified": description["unverified"],
+                    "contents": source.get("contents", ""),
+                })
+        rendered_messages.append(rendered)
+    return rendered_messages
+
+
+def available_topics(knowledge_bases):
+    topics = {}
+    for knowledge_base in knowledge_bases or []:
+        if not isinstance(knowledge_base, dict):
+            continue
+        for topic in knowledge_base.get("topics") or []:
+            if isinstance(topic, str) and topic.strip():
+                label = topic.strip()
+                topics.setdefault(label.casefold(), label)
+    return sorted(topics.values(), key=str.casefold)
+
+
+def chat_history_for_query(messages):
+    history = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        text = message.get("text")
+        if role not in ("user", "assistant") or not isinstance(text, str):
+            continue
+        if role == "assistant" and not message.get("clarification"):
+            sources = message.get("sources")
+            if not isinstance(sources, list) or not sources:
+                continue
+        content = scrub_text(text.strip())
+        if content:
+            history.append({"role": role, "content": content})
+    return history[-12:]
+
+
+def _record_answer_feedback(feedback_event):
+    feedback_id = feedback_event.get("feedback_id")
+    message_index = feedback_event.get("message_index")
+    vote = feedback_event.get("vote")
+    reason = feedback_event.get("reason")
+    if reason == "":
+        reason = None
+    if (
+        not isinstance(feedback_id, str)
+        or not feedback_id
+        or vote not in ("up", "down")
+        or (reason is not None and (
+            vote != "down"
+            or not isinstance(reason, str)
+            or reason not in FEEDBACK_REASONS
+        ))
+        or feedback_id == st.session_state.get("last_employee_feedback")
+        or isinstance(message_index, bool)
+        or not isinstance(message_index, int)
+    ):
+        return
+
+    messages = st.session_state.employee_kb_chat
+    if not 0 <= message_index < len(messages):
+        return
+    message = messages[message_index]
+    if (
+        message.get("role") != "assistant"
+        or message.get("clarification")
+        or message.get("sources") is None
+        or message.get("feedback_submitted")
+        or message.get("feedback_vote")
+    ):
+        return
+
+    question = ""
+    for prior in reversed(messages[:message_index]):
+        if prior.get("role") == "user":
+            question = prior.get("text", "")
+            break
+    log_qa_feedback(
+        question=question,
+        answer=message.get("text", ""),
+        vote=vote,
+        scope=message.get("scope", ""),
+        sources=message.get("sources", []),
+        reason=reason,
+    )
+    message["feedback_vote"] = vote
+    message["feedback_reason"] = reason
+    message["feedback_submitted"] = True
+    st.session_state.last_employee_feedback = feedback_id
+    st.rerun()
+
+
 def query_entire_knowledge_base(question, chat_history, knowledge_bases):
     """Query every published folder. Returns (answer, sources, warnings).
 
@@ -266,6 +409,7 @@ def query_entire_knowledge_base(question, chat_history, knowledge_bases):
     answers = []
     sources = []
     warnings = []
+    clarifications = []
     queried_folders = set()
 
     for knowledge_base in knowledge_bases:
@@ -274,12 +418,20 @@ def query_entire_knowledge_base(question, chat_history, knowledge_bases):
             continue
         queried_folders.add(folder_id)
 
-        answer, folder_sources, folder_warnings = ask_folder(
-            folder_id, question, chat_history)
+        try:
+            answer, folder_sources, folder_warnings = ask_folder(
+                folder_id, question, chat_history)
+        except MatchaFolderNotFoundError as exc:
+            warnings.append(f"{knowledge_base['name']}: {exc}")
+            continue
         if folder_warnings:
             warnings.append(f"{knowledge_base['name']}: {folder_warnings}")
             continue
         display_answer = answer_text_for_display(answer)
+        clarification = clarification_question_for_display(display_answer)
+        if clarification:
+            clarifications.append(clarification)
+            continue
         if retiree_did_not_cover_topic(display_answer):
             matching_source = matching_source_for_question(question, folder_sources)
             if not matching_source:
@@ -298,10 +450,14 @@ def query_entire_knowledge_base(question, chat_history, knowledge_bases):
                 if isinstance(source, dict)
             )
 
-    combined_answer = "\n\n".join(answers) or (
-        "Relevant supporting passages were found. See the sources below."
-        if sources else ""
-    )
+    if sources:
+        combined_answer = "\n\n".join(answers) or (
+            "Relevant supporting passages were found. See the sources below."
+        )
+    elif clarifications:
+        combined_answer = f"CLARIFICATION: {clarifications[0]}"
+    else:
+        combined_answer = ""
     return combined_answer, sources, warnings
 
 
@@ -311,11 +467,6 @@ def render():
             st.session_state.app_area = "home"
             st.rerun()
 
-    st.title("Find Answers")
-    st.caption(
-        "Search across all locally published retiree knowledge bases. "
-        "Answers are grounded in the saved documents and include sources."
-    )
     knowledge_bases = published_knowledge_bases()
     if not knowledge_bases:
         st.info(
@@ -342,22 +493,28 @@ def render():
     )
     selected_knowledge_bases = scope_to_knowledge_bases[selected_scope]
 
-    st.caption(
-        f"Searching {len(selected_knowledge_bases)} published knowledge base(s)."
-    )
-    st.caption(
-        "Dictation uses your browser's speech service, which may process audio. "
-        "Do not dictate sensitive information."
-    )
     question_event = dictation_input(
         "Your question",
         "Type your question or use Dictate...",
-        key=(
-            "employee_question_input-"
-            + str(st.session_state.get("last_employee_submission") or "initial")
+        key="employee_question_input",
+        messages=chat_messages_for_component(
+            st.session_state.employee_kb_chat
         ),
+        person_name="You",
+        conversation_title="Find Answers",
+        conversation_caption="",
+        submit_status="Searching published knowledge...",
+        feedback_enabled=True,
+        empty_message="Ask a question to search the published knowledge.",
+        render_markdown=True,
+        topics=available_topics(selected_knowledge_bases),
+        compact_input=True,
+        status_sayings=list(SEARCHING_SAYINGS),
+        feedback_reasons=list(FEEDBACK_REASONS),
     )
-    if (
+    if isinstance(question_event, dict) and "feedback_id" in question_event:
+        _record_answer_feedback(question_event)
+    elif (
         isinstance(question_event, dict)
         and question_event.get("text", "").strip()
         and question_event.get("submit_id")
@@ -365,18 +522,23 @@ def render():
     ):
         question = question_event["text"].strip()
         st.session_state.last_employee_submission = question_event["submit_id"]
-        st.session_state.employee_kb_chat = []
         st.session_state.employee_kb_chat.append(
             {"role": "user", "text": question})
+        chat_history = chat_history_for_query(
+            st.session_state.employee_kb_chat[:-1]
+        )
         try:
-            render_search_progress()
             answer, sources, warnings = query_entire_knowledge_base(
-                question, [], selected_knowledge_bases)
+                question, chat_history, selected_knowledge_bases)
         except Exception as exc:
             st.session_state.employee_kb_chat.append(
                 {"role": "assistant", "text": f"Query failed: {exc}"})
         else:
-            if warnings and not sources:
+            clarification = clarification_question_for_display(answer)
+            if clarification:
+                message = clarification
+                sources = []
+            elif warnings and not sources:
                 # No good sources at all: withhold entirely.
                 message = (
                     f"Not grounded in the documents (warning: {'; '.join(warnings)}). "
@@ -401,21 +563,7 @@ def render():
                 "role": "assistant",
                 "text": message,
                 "sources": sources,
+                "clarification": bool(clarification),
+                "scope": selected_scope,
             })
         st.rerun()
-
-    with st.container(height=400, border=True):
-        for i, message in enumerate(st.session_state.employee_kb_chat):
-            with st.chat_message(message["role"]):
-                st.write(message["text"])
-                if message.get("sources"):
-                    render_source_citations(message["sources"])
-                if message["role"] == "assistant" and message.get("sources") is not None:
-                    if st.button("This answer didn't help", key=f"qa-feedback-{i}"):
-                        question = ""
-                        for prior in reversed(st.session_state.employee_kb_chat[:i]):
-                            if prior["role"] == "user":
-                                question = prior["text"]
-                                break
-                        log_qa_feedback(question, message["text"], len(message.get("sources") or []))
-                        st.info("Thanks — logged for the next interview round.")

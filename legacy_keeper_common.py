@@ -91,13 +91,17 @@ Respond with ONLY JSON: {{"statuses": {{"<topic>": "untouched|thin|covered"}}, "
 
 QUERY_CONTEXT = (
     "The documents are knowledge-capture notes from a retired employee, grouped by topic. "
-    "Answer ONLY from those documents. Write one concise, natural paragraph that directly answers "
-    "the question, synthesizing related facts from the documentation into connected prose. Do not "
-    "use bullets, numbered lists, tables, JSON, or a sequence of separate excerpts. Keep any "
-    "necessary troubleshooting steps in short sentences within the paragraph. Mention the relevant "
-    "source file and whether its entry is confirmed or unreviewed, and quote only a brief phrase "
-    "when useful. If the documents do not cover the question, say the retiree did not cover it. "
-    "Never guess or add outside knowledge."
+    "Use recent chat history only to understand follow-up references and the user's clarification; "
+    "previous assistant responses are not evidence. Base every factual claim ONLY on the documents "
+    "retrieved for the current search scope. If the question is materially ambiguous and different "
+    "interpretations would lead to different answers, ask one focused clarifying question using "
+    "exactly this format: CLARIFICATION: <question>. Do not answer in that turn, and do not ask "
+    "when the chat history resolves the ambiguity. If the documents do not cover the question, say "
+    "the retiree did not cover it rather than asking a clarification. Otherwise answer directly "
+    "with clear, concise Markdown: use headings and ordered or unordered lists for multi-step "
+    "guidance, bold important labels, and brief blockquotes only when useful. Mention relevant "
+    "source files and whether their entries are confirmed or unreviewed when that status is present. "
+    "Do not invent steps, gaps, or outside knowledge."
 )
 
 
@@ -547,20 +551,48 @@ def log_qa_miss(question: str, knowledge_bases: list, warnings) -> None:
         pass
 
 
-def log_qa_feedback(question: str, answer: str, sources_count: int) -> None:
-    """Append one 'this answer didn't help' report to DATA_DIR/qa_feedback.jsonl."""
-    try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        record = {
-            "timestamp": datetime.now().isoformat(timespec="seconds"),
-            "question": question,
-            "answer_excerpt": (answer or "")[:500],
-            "sources": int(sources_count or 0),
+def log_qa_feedback(
+    question: str,
+    answer: str,
+    vote: str,
+    scope: str,
+    sources: list,
+    reason: Optional[str] = None,
+) -> None:
+    """Append a scrubbed answer vote and its source references for review."""
+    if vote not in ("up", "down"):
+        raise ValueError("Feedback vote must be 'up' or 'down'.")
+
+    source_refs = []
+    for source in sources or []:
+        if not isinstance(source, dict):
+            continue
+        knowledge_base = source.get("knowledge_base")
+        file_name = source.get("file_name")
+        if not isinstance(file_name, str) or not file_name.strip():
+            continue
+        if not isinstance(knowledge_base, str) or not knowledge_base.strip():
+            knowledge_base = "Knowledge base"
+        source_ref = {
+            "knowledge_base": scrub_text(knowledge_base.strip()),
+            "file_name": scrub_text(file_name.strip()),
         }
-        with (DATA_DIR / "qa_feedback.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+        if source_ref not in source_refs:
+            source_refs.append(source_ref)
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    record = {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "vote": vote,
+        "reason": reason,
+        "scope": scrub_text(scope or ""),
+        "question": scrub_text(question or ""),
+        "answer_excerpt": scrub_text((answer or "")[:500]),
+        "sources": len(source_refs),
+        "source_refs": source_refs,
+    }
+    with (DATA_DIR / "qa_feedback.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def _headers():
@@ -576,8 +608,18 @@ def request(method, path, **kw):
     return requests.request(method, f"{BASE_URL}{path}", headers=_headers(), **kw)
 
 
+class MatchaFolderNotFoundError(RuntimeError):
+    """Raised when a published folder can no longer be queried."""
+
+
 def check(response, what):
     if response.status_code >= 400:
+        if what == "mission query" and response.status_code == 404:
+            raise MatchaFolderNotFoundError(
+                "Matcha could not find this published folder or its Mission, or "
+                "the configured API key cannot access it. In Administration > "
+                "Publish to Matcha, republish this profile to a Mission you can access."
+            )
         raise RuntimeError(f"{what}: HTTP {response.status_code} {response.text[:200]}")
     return response
 
@@ -796,6 +838,59 @@ def delete_local_profile(profile_key):
     shutil.rmtree(resolved_dir)
 
 
+def _published_topic_labels(profile, profile_dir):
+    publication = profile.get("publish") or {}
+    notes = load_json(profile_dir / "notes.json", [])
+    if not isinstance(notes, list):
+        notes = []
+
+    labels_by_key = {}
+    profile_topics = profile.get("topics")
+    if isinstance(profile_topics, dict):
+        for label in profile_topics:
+            if isinstance(label, str) and label.strip():
+                labels_by_key.setdefault(normalize_topic_key(label), label.strip())
+    for note in notes:
+        if not isinstance(note, dict):
+            continue
+        label = note.get("topic")
+        if isinstance(label, str) and label.strip():
+            labels_by_key.setdefault(normalize_topic_key(label), label.strip())
+
+    published_topics = publication.get("published_topics")
+    if isinstance(published_topics, list):
+        published_keys = {
+            normalize_topic_key(topic)
+            for topic in published_topics
+            if isinstance(topic, str) and topic.strip()
+        }
+    else:
+        signatures = publication.get("note_signatures", [])
+        if not isinstance(signatures, list):
+            return []
+        published_counts = {}
+        for signature in signatures:
+            if isinstance(signature, str):
+                published_counts[signature] = published_counts.get(signature, 0) + 1
+        published_keys = set()
+        for note in notes:
+            if not isinstance(note, dict):
+                continue
+            signature = note_publication_signature(note)
+            if published_counts.get(signature, 0):
+                published_counts[signature] -= 1
+                topic = note.get("topic")
+                if not isinstance(topic, str) or not topic.strip():
+                    topic = "Other"
+                published_keys.add(normalize_topic_key(topic))
+
+    labels = [
+        labels_by_key.get(key, key.replace("-", " ").title())
+        for key in published_keys
+    ]
+    return sorted(labels, key=str.casefold)
+
+
 def published_knowledge_bases():
     bases = []
     if not DATA_DIR.exists():
@@ -814,6 +909,7 @@ def published_knowledge_bases():
             "name": profile.get("name") or path.name,
             "role": profile.get("role", ""),
             "folder_id": publication["folder_id"],
+            "topics": _published_topic_labels(profile, path),
         })
     return bases
 
@@ -1050,7 +1146,6 @@ def list_sessions(name):
 
 
 def interview_usage_report(now=None):
-    now = time.time() if now is None else now
     if not DATA_DIR.exists():
         return []
 
@@ -1075,16 +1170,14 @@ def interview_usage_report(now=None):
             ended = _valid_timestamp(session.get("ended"))
             active_seconds = _valid_duration(session.get("active_seconds"))
             active_started_at = _valid_timestamp(session.get("active_started_at"))
-
-            if active_seconds is None:
-                stopped_at = ended if ended is not None else now
-                duration = max(0, stopped_at - started) if started is not None else 0
-            else:
-                duration = active_seconds
-                if ended is not None and duration == 0 and started is not None:
-                    duration = max(0, ended - started)
-                elif ended is None and active_started_at is not None:
-                    duration += max(0, now - active_started_at)
+            has_tracked_duration = (
+                active_seconds is not None
+                and not (
+                    active_seconds == 0
+                    and ended is None
+                    and active_started_at is not None
+                )
+            )
 
             notes = session.get("notes")
             report.append((started or 0, {
@@ -1097,7 +1190,10 @@ def interview_usage_report(now=None):
                     else "Paused" if session.get("phase") == "paused"
                     else "In progress / saved"
                 ),
-                "duration_minutes": round(duration / 60, 1),
+                "duration_minutes": (
+                    round(active_seconds / 60, 1)
+                    if has_tracked_duration else None
+                ),
                 "notes_captured": len(notes) if isinstance(notes, list) else 0,
             }))
 
@@ -1128,6 +1224,10 @@ def _format_usage_timestamp(value):
 
 def persist_session():
     session, profile = st.session_state.session, st.session_state.profile
+    if session.get("active_started_at") is not None and not session.get("ended"):
+        now = time.time()
+        session["active_seconds"] = session_elapsed_seconds(session, now=now)
+        session["active_started_at"] = now
     save_json(rdir(profile["name"]) / "sessions" / f"{session['id']}.json", session)
 
 
@@ -1470,6 +1570,17 @@ def dictation_input(
     messages=None,
     person_name="",
     input_enabled=True,
+    conversation_title="Conversation",
+    conversation_caption="Your knowledge, captured as it unfolds",
+    submit_status="Sending your answer...",
+    feedback_enabled=False,
+    assistant_name="Legacy Keeper",
+    empty_message="",
+    render_markdown=False,
+    topics=None,
+    compact_input=False,
+    status_sayings=None,
+    feedback_reasons=None,
 ):
     return DICTATION_INPUT(
         label=label,
@@ -1477,6 +1588,17 @@ def dictation_input(
         messages=messages or [],
         person_name=person_name,
         input_enabled=input_enabled,
+        conversation_title=conversation_title,
+        conversation_caption=conversation_caption,
+        submit_status=submit_status,
+        feedback_enabled=feedback_enabled,
+        assistant_name=assistant_name,
+        empty_message=empty_message,
+        markdown_enabled=render_markdown,
+        topics=topics,
+        compact_input=compact_input,
+        status_sayings=status_sayings or [],
+        feedback_reasons=feedback_reasons or [],
         key=key,
         default=None,
     )

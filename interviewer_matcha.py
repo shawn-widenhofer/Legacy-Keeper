@@ -53,6 +53,10 @@ st.markdown(
       padding-top: 2rem;
       padding-bottom: 4rem;
     }
+    [data-testid="stMainBlockContainer"]:has([class*="st-key-employee_question_input"]) {
+      padding-top: 4.5rem !important;
+      padding-bottom: 0 !important;
+    }
     h1, h2, h3 {
       color: #1c3447;
       letter-spacing: -0.025em;
@@ -151,7 +155,7 @@ def welcome_dialog():
         unsafe_allow_html=True,
     )
     splash_path = Path(__file__).resolve().parent / "assets" / "legacy_keeper_splash.webp"
-    st.image(load_image(splash_path), use_container_width=True)
+    st.image(load_image(splash_path), width=400)
     st.markdown(
         "Capture the experience that keeps work moving forward. "
         "Legacy Keeper helps you interview retiring colleagues, review their "
@@ -164,8 +168,9 @@ def welcome_dialog():
     )
     st.warning(
         "Do not enter patient names, sensitive personal information, or credentials. "
-        "Interview answers are sent to your configured MatchaOS API for processing. "
-        "Notes are stored locally and uploaded to MatchaOS only when you publish."
+        "Interview answers and recent Find Answers conversation context are sent to "
+        "your configured MatchaOS API for processing. Notes are stored locally and "
+        "uploaded to MatchaOS only when you publish."
     )
     if st.button("OK", type="primary", use_container_width=True):
         st.session_state.show_welcome = False
@@ -377,7 +382,7 @@ if st.session_state.app_area == "home":
                         "legend": None,
                     },
                     "tooltip": [
-                        {"field": "Metric", "type": "nominal"},
+                        {"field": "Metric", "type": "nominal", "title": None},
                         {"field": "Count", "type": "quantitative"},
                     ],
                 },
