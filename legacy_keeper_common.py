@@ -264,6 +264,16 @@ def _note_identity(note: dict) -> tuple:
     )
 
 
+def _is_missing(value) -> bool:
+    """A cell the data editor left empty: None from Streamlit, NaN from a
+    pandas round-trip. A missing value must never reach a stored note —
+    validate_notes() rejects None/NaN, so letting one through breaks
+    "Save review" for the whole profile."""
+    if value is None:
+        return True
+    return isinstance(value, float) and math.isnan(value)
+
+
 def merge_review_edits(original: list[dict], edited: list[dict]) -> list[dict]:
     """Merge data-editor rows back into the stored notes without losing fields
     the editor does not show (session, STAR fields, unverified, id).
@@ -273,6 +283,14 @@ def merge_review_edits(original: list[dict], edited: list[dict]) -> list[dict]:
     unmatched originals out (deleted) and unmatched edited rows as new notes.
     Only the review/text/quote columns are taken from the edited row; every
     other stored field is preserved from the original.
+
+    Missing editor values (None, or NaN from a pandas round-trip) are
+    never written into a stored note: for review/text/quote the original
+    value is kept, and a missing value never creates a new key. That is
+    what happens when the editor unions the columns of mixed notes —
+    interview notes have no STAR fields, so their rows come back with
+    missing values in those columns — and copying them in made
+    validate_notes() reject every note in the profile.
     """
     original = [dict(n) for n in (original or [])]
     edited = [dict(n) for n in (edited or []) if isinstance(n, dict)]
@@ -281,11 +299,11 @@ def merge_review_edits(original: list[dict], edited: list[dict]) -> list[dict]:
         for orig, edit in zip(original, edited):
             row = dict(orig)
             for key in ("review", "text", "quote"):
-                if key in edit:
+                if key in edit and not _is_missing(edit[key]):
                     row[key] = edit[key]
             # A genuinely new column the editor added (e.g. a new note field).
             for key, value in edit.items():
-                if key not in row:
+                if key not in row and not _is_missing(value):
                     row[key] = value
             merged.append(row)
         return merged
@@ -297,11 +315,14 @@ def merge_review_edits(original: list[dict], edited: list[dict]) -> list[dict]:
         if orig is not None:
             row = dict(orig)
             for field in ("review", "text", "quote"):
-                if field in edit:
+                if field in edit and not _is_missing(edit[field]):
                     row[field] = edit[field]
             used.add(key)
         else:
-            row = dict(edit)
+            row = {
+                field: value for field, value in edit.items()
+                if not _is_missing(value)
+            }
         merged.append(row)
     return merged
 
@@ -1575,6 +1596,7 @@ def dictation_input(
     submit_status="Sending your answer...",
     feedback_enabled=False,
     assistant_name="Legacy Keeper",
+    assistant_avatar=False,
     empty_message="",
     render_markdown=False,
     topics=None,
@@ -1593,6 +1615,7 @@ def dictation_input(
         submit_status=submit_status,
         feedback_enabled=feedback_enabled,
         assistant_name=assistant_name,
+        assistant_avatar=assistant_avatar,
         empty_message=empty_message,
         markdown_enabled=render_markdown,
         topics=topics,

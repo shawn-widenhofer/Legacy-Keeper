@@ -1,10 +1,12 @@
 import re
+import time
 from pathlib import Path
 
 import streamlit as st
 
 from admin import render as render_admin
 from find_answers import render as render_find_answers
+from import_notes import render as render_import_notes
 from interview import render as render_interview
 from legacy_keeper_common import (
     API_KEY,
@@ -16,6 +18,8 @@ from legacy_keeper_common import (
 
 
 st.set_page_config(page_title="Legacy Keeper", layout="wide")
+APP_LAST_UPDATED = "December 8, 2026"
+WELCOME_AUTO_ADVANCE_SECONDS = 10
 st.session_state.setdefault("profile", None)
 st.session_state.setdefault("session", None)
 st.session_state.setdefault("employee_kb_chat", [])
@@ -123,6 +127,7 @@ st.markdown(
     }
     .st-key-home-capture button,
     .st-key-home-find button,
+    .st-key-home-import button,
     .st-key-start-open-topic-interview button {
       background-color: #3b6f93;
       border-color: #3b6f93;
@@ -130,6 +135,7 @@ st.markdown(
     }
     .st-key-home-capture button:hover,
     .st-key-home-find button:hover,
+    .st-key-home-import button:hover,
     .st-key-start-open-topic-interview button:hover {
       background-color: #2f5a79;
       border-color: #2f5a79;
@@ -141,8 +147,32 @@ st.markdown(
 )
 
 
-@st.dialog(" ", width="small", dismissible=False)
+@st.fragment(run_every="1s")
+def welcome_dialog_controls():
+    elapsed = time.monotonic() - st.session_state.welcome_dialog_started_at
+    remaining = max(0, WELCOME_AUTO_ADVANCE_SECONDS - int(elapsed))
+    if remaining == 0:
+        st.session_state.show_welcome = False
+        st.session_state.pop("welcome_dialog_started_at", None)
+        st.rerun()
+    unit = "second" if remaining == 1 else "seconds"
+    button_label = (
+        f"Click OK to continue or this page will advance in {remaining} {unit}"
+    )
+    if st.button(
+        button_label,
+        type="primary",
+        width="stretch",
+        key="welcome-dialog-continue",
+    ):
+        st.session_state.show_welcome = False
+        st.session_state.pop("welcome_dialog_started_at", None)
+        st.rerun()
+
+
+@st.dialog(" ", width="large", dismissible=False)
 def welcome_dialog():
+    st.session_state.setdefault("welcome_dialog_started_at", time.monotonic())
     st.markdown(
         """
         <style>
@@ -150,31 +180,38 @@ def welcome_dialog():
         [data-testid="stDialog"] h2 {
           display: none;
         }
+        [data-testid="stDialog"] {
+          width: min(760px, 96vh, 90vw) !important;
+          max-width: min(760px, 96vh, 90vw) !important;
+          height: min(760px, 96vh, 90vw) !important;
+          max-height: min(760px, 96vh, 90vw) !important;
+          inset: 0 !important;
+          margin: auto !important;
+          overflow-y: auto;
+        }
+        [data-testid="stDialog"] [data-testid="stVerticalBlock"] {
+          gap: 0.4rem;
+        }
         </style>
         """,
         unsafe_allow_html=True,
     )
-    splash_path = Path(__file__).resolve().parent / "assets" / "legacy_keeper_splash.webp"
+    splash_path = (
+        Path(__file__).resolve().parent / "assets" / "legacy_keeper_splash.webp"
+    )
     st.image(load_image(splash_path), width=400)
     st.markdown(
-        "Capture the experience that keeps work moving forward. "
-        "Legacy Keeper helps you interview retiring colleagues, review their "
-        "knowledge, and make approved notes available to successors."
-    )
-    st.markdown(
-        "**How it works**\n"
-        "1. Capture and review knowledge through a guided retirement interview.\n"
-        "2. Publish approved notes so new employees can search for answers."
+        "Capture retiring colleagues' experience and practical knowledge for "
+        "successors. **How it works:** Interview, review notes, then publish "
+        "approved knowledge."
     )
     st.warning(
         "Do not enter patient names, sensitive personal information, or credentials. "
-        "Interview answers and recent Find Answers conversation context are sent to "
-        "your configured MatchaOS API for processing. Notes are stored locally and "
-        "uploaded to MatchaOS only when you publish."
+        "Interview answers and recent Find Answers context are sent to your "
+        "configured MatchaOS API for processing. Notes stay local until you publish."
     )
-    if st.button("OK", type="primary", use_container_width=True):
-        st.session_state.show_welcome = False
-        st.rerun()
+    st.caption(f"Last updated: {APP_LAST_UPDATED}")
+    welcome_dialog_controls()
 
 
 @st.dialog("Legacy Keeper documentation", width="large")
@@ -189,7 +226,7 @@ if st.session_state.show_welcome:
 
 with st.sidebar:
     guide_to_open = None
-    with st.expander("Help & documentation"):
+    with st.expander("Help & documentation", expanded=True):
         st.caption("Open a guide in this window.")
         for label, filename, key in (
             ("User Guide", "USER_GUIDE.md", "help-user-guide"),
@@ -289,7 +326,7 @@ if st.session_state.app_area == "home":
                 "Capture the decisions, lessons, and practical details that help "
                 "the next person do the work with confidence."
             )
-            capture_col, search_col = st.columns(2)
+            capture_col, search_col, import_col = st.columns(3)
             with capture_col:
                 if st.button(
                     "Capture Knowledge",
@@ -307,6 +344,16 @@ if st.session_state.app_area == "home":
                     key="home-find",
                 ):
                     st.session_state.app_area = "find"
+                    st.rerun()
+            with import_col:
+                if st.button(
+                    "Import notes",
+                    type="secondary",
+                    use_container_width=True,
+                    key="home-import",
+                    help="Import someone's typed notes (.txt, .md, .docx or .pdf) — no interview needed.",
+                ):
+                    st.session_state.app_area = "import"
                     st.rerun()
         with image_col:
             st.image(load_image(home_image_path), use_container_width=True)
@@ -448,6 +495,8 @@ if st.session_state.app_area == "capture":
     render_interview()
 elif st.session_state.app_area == "find":
     render_find_answers()
+elif st.session_state.app_area == "import":
+    render_import_notes()
 else:
     st.session_state.app_area = "home"
     st.rerun()

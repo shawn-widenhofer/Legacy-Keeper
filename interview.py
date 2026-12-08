@@ -149,9 +149,7 @@ def render():
                     else:
                         st.rerun()
 
-    if st.session_state.session is not None:
-        st.caption("Capture Knowledge")
-    else:
+    if st.session_state.session is None:
         st.title("Capture Knowledge")
     profile = st.session_state.profile
     if not profile:
@@ -249,12 +247,6 @@ def render():
             elapsed = session_elapsed_seconds(session) / 60
             topic = session.get("current_topic") or "Choose a topic to discuss"
             st.markdown(f"**Interview with {profile['name']}**")
-            profile_context = [
-                value for value in (profile.get("role"), profile.get("product"))
-                if isinstance(value, str) and value.strip()
-            ]
-            if profile_context:
-                st.caption(" · ".join(profile_context))
             st.caption(
                 f"Topic: {topic} · Elapsed: {elapsed:.0f} / "
                 f"{profile['minutes']} min · Notes captured: {len(session['notes'])}"
@@ -369,6 +361,7 @@ def render():
                     if not message.get("hidden")
                 ],
                 person_name=profile["name"],
+                assistant_avatar=True,
                 input_enabled=phase in ("interview", "final_answer"),
             )
             if (
